@@ -4,6 +4,7 @@ import {
   CashDirectionEnum,
   CashTransactionTypeEnum,
   CustomerLedgerTypeEnum,
+  CustomerTypeEnum,
   NotificationTypeEnum,
   PaymentMethodEnum,
   ReturnConditionEnum,
@@ -29,6 +30,8 @@ import {
 } from "../../common/services/notification.service.js";
 import {
   buildMeta,
+  buildMultiFieldTextClause,
+  buildMultilingualRegex,
   combineDateTime,
   escapeRegex,
   parsePagination,
@@ -69,6 +72,7 @@ import {
 } from "../accounting/fefo.service.js";
 import { identifyMedicineByBarcode } from "../medicine/medicine.service.js";
 import { parseScannedBarcode } from "../medicine/barcode.parser.js";
+import { buildBarcodeMatchClause } from "../medicine/barcodeSearch.service.js";
 import {
   decomposeStockUnits,
   resolveEffectiveStripPriceMinor,
@@ -307,6 +311,7 @@ export const createSale = async (input, user, ip) => {
         phone: customerDoc.phone,
         normalizedPhone: customerDoc.normalizedPhone,
         name: customerDoc.name,
+        customerType: customerDoc.customerType || CustomerTypeEnum.INDIVIDUAL,
         address: customerDoc.address,
       };
     } else if (input.customer?.phone) {
@@ -330,6 +335,8 @@ export const createSale = async (input, user, ip) => {
               phone: input.customer.phone.trim(),
               normalizedPhone: norm,
               name: input.customer.name,
+              customerType:
+                input.customer.customerType || CustomerTypeEnum.INDIVIDUAL,
               address: input.customer.address,
               createdBy: user._id,
             },
@@ -342,6 +349,10 @@ export const createSale = async (input, user, ip) => {
         phone: customerDoc.phone,
         normalizedPhone: customerDoc.normalizedPhone,
         name: input.customer.name ?? customerDoc.name,
+        customerType:
+          input.customer.customerType ??
+          customerDoc.customerType ??
+          CustomerTypeEnum.INDIVIDUAL,
         address: input.customer.address ?? customerDoc.address,
       };
     }
@@ -978,8 +989,70 @@ export const verifySalesReturnEligibility = async (
 };
 
 /**
- * Phase 4.1: Search historical sales invoices for return by scanned barcode,
- * medicine name, invoice number, customer, and date range (strictly tenant-isolated).
+ * Pure helper that pairs serialized sales invoices with their eligible returnable
+ * items (`remainingReturnable > 0`) matching the active medicine/barcode filter.
+ * Exported for unit testing.
+ */
+export const buildReturnableMatches = (
+  serializedSales,
+  {
+    hasItemFilter = false,
+    matchedMedicineIdSet = null,
+    legacyUniqueBarcodes = null,
+    textRegex = null,
+    barcodeRegex = null,
+  } = {},
+) => {
+  const matches = [];
+  for (const invoice of serializedSales) {
+    const allItems = invoice.items ?? [];
+    const returnableItems = allItems.filter(
+      (it) => Math.max(0, (it.quantity ?? 0) - (it.returnedQuantity ?? 0)) > 0,
+    );
+    if (!returnableItems.length) continue;
+
+    let matchedItems = returnableItems;
+    if (hasItemFilter) {
+      matchedItems = returnableItems.filter((it) => {
+        const medId = String(it.medicineId ?? "");
+        if (matchedMedicineIdSet && matchedMedicineIdSet.has(medId)) return true;
+        const scanned = String(it.scannedBarcode ?? "").trim();
+        const itemBarcode = String(it.barcode ?? "").trim();
+        if (legacyUniqueBarcodes && legacyUniqueBarcodes.size > 0) {
+          if (
+            (scanned && legacyUniqueBarcodes.has(scanned)) ||
+            (itemBarcode && legacyUniqueBarcodes.has(itemBarcode))
+          ) {
+            return true;
+          }
+        }
+        if (barcodeRegex) {
+          if (
+            (scanned && barcodeRegex.test(scanned)) ||
+            (itemBarcode && barcodeRegex.test(itemBarcode))
+          ) {
+            return true;
+          }
+        }
+        if (textRegex && it.medicineName && textRegex.test(it.medicineName)) {
+          return true;
+        }
+        return false;
+      });
+    }
+
+    if (!matchedItems.length) continue;
+    matches.push({ invoice, matchedItems });
+  }
+  return matches;
+};
+
+/**
+ * Phase 4.1 + Return Search Upgrade:
+ * Search finalized historical sales invoices for return by persistent `medicineId`,
+ * multilingual `medicineName` (EN/AR + active ingredient/generic/concentration),
+ * exact/partial `barcode`, `invoiceNumber`, `customerId`, `customerPhone`, and date range.
+ * Strictly tenant- and branch-isolated; excludes fully returned items/invoices.
  */
 export const searchSalesForReturn = async (query, user) => {
   const p = parsePagination(query, {
@@ -988,100 +1061,250 @@ export const searchSalesForReturn = async (query, user) => {
     maxLimit: 50,
   });
 
-  const saleFilter = {
-    ownerId: user.ownerId,
-    status: { $ne: SaleStatusEnum.FULLY_RETURNED },
-  };
+  const emptyResult = () => ({
+    count: 0,
+    matches: [],
+    data: [],
+    meta: buildMeta({ ...p, total: 0 }),
+  });
+
+  const saleAndClauses = [
+    {
+      ownerId: user.ownerId,
+      status: { $ne: SaleStatusEnum.FULLY_RETURNED },
+    },
+  ];
   const branchScope = allowedBranchFilter(user, query.branchId);
-  if (branchScope) saleFilter.branchId = branchScope;
-  if (query.customerId) saleFilter.customerId = toObjectId(query.customerId);
+  if (branchScope) saleAndClauses.push({ branchId: branchScope });
+  if (query.customerId) {
+    saleAndClauses.push({ customerId: toObjectId(query.customerId) });
+  }
   if (query.invoiceNumber) {
-    saleFilter.invoiceNumber = new RegExp(
-      escapeRegex(query.invoiceNumber.trim()),
-      "i",
-    );
+    saleAndClauses.push({
+      invoiceNumber: new RegExp(escapeRegex(query.invoiceNumber.trim()), "i"),
+    });
+  }
+  if (query.customerPhone) {
+    const rawPhone = query.customerPhone.trim();
+    const normPhone = normalizePhoneNumber(rawPhone);
+    const phoneOr = [
+      { "customerSnapshot.phone": new RegExp(escapeRegex(rawPhone), "i") },
+    ];
+    if (normPhone) {
+      phoneOr.push({
+        "customerSnapshot.normalizedPhone": new RegExp(
+          escapeRegex(normPhone),
+          "i",
+        ),
+      });
+    }
+    saleAndClauses.push({ $or: phoneOr });
   }
   if (query.from || query.to) {
-    saleFilter.soldAt = {};
-    if (query.from) saleFilter.soldAt.$gte = combineDateTime(query.from);
-    if (query.to) saleFilter.soldAt.$lte = combineDateTime(query.to, "23:59");
+    const soldAtRange = {};
+    if (query.from) soldAtRange.$gte = combineDateTime(query.from);
+    if (query.to) soldAtRange.$lte = combineDateTime(query.to, "23:59");
+    saleAndClauses.push({ soldAt: soldAtRange });
   }
 
-  let matchedMedicineIds = null;
-  const term = (query.barcode || query.q || "").trim();
-  if (term) {
-    const parsed = parseScannedBarcode(term);
-    const candidates = parsed.lookupCandidates.length
-      ? parsed.lookupCandidates
-      : [term];
-    const rx = new RegExp(escapeRegex(term), "i");
+  const catalogScope = {
+    $or: [
+      { scope: "global", ownerId: null },
+      { scope: "tenant", ownerId: user.ownerId },
+    ],
+  };
+  const barcodeScope = { $or: [{ ownerId: null }, { ownerId: user.ownerId }] };
 
-    const [altHits, medHits] = await Promise.all([
-      MedicineBarcodeModel.find({
-        barcode: { $in: candidates },
-        isActive: { $ne: false },
-        $or: [{ ownerId: null }, { ownerId: user.ownerId }],
-      })
-        .select("medicineId")
-        .lean(),
-      MedicineModel.find({
-        $and: [
-          {
-            $or: [
-              { scope: "global", ownerId: null },
-              { scope: "tenant", ownerId: user.ownerId },
-            ],
-          },
-          {
-            $or: [
-              { barcode: { $in: candidates } },
-              { brandName: rx },
-              { brandNameAr: rx },
-              { genericName: rx },
-            ],
-          },
-        ],
-      })
-        .select("_id")
-        .limit(30)
-        .lean(),
-    ]);
+  const selectedMedicineId = query.medicineId ? String(query.medicineId).trim() : "";
+  const barcodeTerm = (query.barcode || "").trim();
+  const medicineNameTerm = (query.medicineName || "").trim();
+  const genericQ = (query.q || "").trim();
+  const textTerm = medicineNameTerm || genericQ;
 
-    const medIdSet = new Set([
-      ...altHits.map((a) => String(a.medicineId)),
-      ...medHits.map((m) => String(m._id)),
-    ]);
-    matchedMedicineIds = [...medIdSet].map((id) => toObjectId(id));
+  const hasStrictItemFilter = Boolean(
+    selectedMedicineId || barcodeTerm || medicineNameTerm,
+  );
+  const hasAnyItemFilter = Boolean(hasStrictItemFilter || genericQ);
 
-    // Also allow matching by invoice number or item medicineNameSnapshot
-    const itemMatchClauses = [
-      { medicineNameSnapshot: rx },
-      { scannedBarcode: { $in: candidates } },
-    ];
-    if (matchedMedicineIds.length) {
-      itemMatchClauses.push({ medicineId: { $in: matchedMedicineIds } });
+  let matchedMedicineIdSet = null;
+  let legacyUniqueBarcodes = null;
+  let textRegex = null;
+  let barcodeRegex = null;
+
+  if (hasAnyItemFilter) {
+    const itemMatchClauses = [];
+
+    if (selectedMedicineId) {
+      const selectedObjId = toObjectId(selectedMedicineId);
+      matchedMedicineIdSet = new Set([selectedMedicineId]);
+      itemMatchClauses.push({ medicineId: selectedObjId });
+
+      // Safe legacy compatibility: include scannedBarcode matches ONLY for barcodes
+      // uniquely assigned to this medicine (never cross-match ambiguous/duplicate barcodes)
+      const [medDoc, medAltBarcodes] = await Promise.all([
+        MedicineModel.findOne({ _id: selectedObjId, ...catalogScope })
+          .select("_id barcode")
+          .lean(),
+        MedicineBarcodeModel.find({
+          medicineId: selectedObjId,
+          isActive: { $ne: false },
+          ...barcodeScope,
+        })
+          .select("barcode")
+          .lean(),
+      ]);
+
+      const candidateBarcodes = [
+        ...new Set(
+          [
+            medDoc?.barcode,
+            ...medAltBarcodes.map((b) => b.barcode),
+          ]
+            .map((v) => String(v ?? "").trim())
+            .filter(Boolean),
+        ),
+      ];
+
+      if (candidateBarcodes.length) {
+        const [otherPrimary, otherAlt] = await Promise.all([
+          MedicineModel.find({
+            _id: { $ne: selectedObjId },
+            barcode: { $in: candidateBarcodes },
+            ...catalogScope,
+          })
+            .select("barcode")
+            .lean(),
+          MedicineBarcodeModel.find({
+            medicineId: { $ne: selectedObjId },
+            barcode: { $in: candidateBarcodes },
+            isActive: { $ne: false },
+            ...barcodeScope,
+          })
+            .select("barcode")
+            .lean(),
+        ]);
+        const sharedSet = new Set([
+          ...otherPrimary.map((d) => String(d.barcode ?? "").trim()),
+          ...otherAlt.map((d) => String(d.barcode ?? "").trim()),
+        ]);
+        const uniqueList = candidateBarcodes.filter((bc) => !sharedSet.has(bc));
+        if (uniqueList.length) {
+          legacyUniqueBarcodes = new Set(uniqueList);
+          itemMatchClauses.push({ scannedBarcode: { $in: uniqueList } });
+        }
+      }
+    } else {
+      const bcTermForSearch = barcodeTerm || genericQ;
+      const bcClause = bcTermForSearch
+        ? buildBarcodeMatchClause("barcode", bcTermForSearch)
+        : null;
+      const scannedBcClause = bcTermForSearch
+        ? buildBarcodeMatchClause("scannedBarcode", bcTermForSearch)
+        : null;
+      const medTextClause = textTerm
+        ? buildMultiFieldTextClause(textTerm, [
+            "brandName",
+            "brandNameAr",
+            "genericName",
+            "alternativeNames",
+            "activeIngredient",
+            "concentration",
+          ])
+        : null;
+
+      if (textTerm) {
+        textRegex = buildMultilingualRegex(textTerm);
+      }
+      if (barcodeTerm) {
+        const parsedBc = parseScannedBarcode(barcodeTerm);
+        const bcNeedle = parsedBc.barcode || barcodeTerm;
+        barcodeRegex = new RegExp(escapeRegex(bcNeedle), "i");
+      }
+
+      const medOr = [
+        ...(bcClause ? [bcClause] : []),
+        ...(medTextClause ? [medTextClause] : []),
+      ];
+
+      const [altHits, medHits] = await Promise.all([
+        bcClause
+          ? MedicineBarcodeModel.find({
+              ...bcClause,
+              isActive: { $ne: false },
+              ...barcodeScope,
+            })
+              .select("medicineId")
+              .limit(100)
+              .lean()
+          : [],
+        medOr.length
+          ? MedicineModel.find({
+              $and: [catalogScope, { $or: medOr }],
+            })
+              .select("_id")
+              .limit(100)
+              .lean()
+          : [],
+      ]);
+
+      matchedMedicineIdSet = new Set([
+        ...altHits.map((a) => String(a.medicineId)),
+        ...medHits.map((m) => String(m._id)),
+      ]);
+      const matchedMedicineIds = [...matchedMedicineIdSet].map((id) =>
+        toObjectId(id),
+      );
+
+      if (matchedMedicineIds.length) {
+        itemMatchClauses.push({ medicineId: { $in: matchedMedicineIds } });
+      }
+      if (scannedBcClause) {
+        itemMatchClauses.push(scannedBcClause);
+      }
+      if (textRegex) {
+        itemMatchClauses.push({ medicineNameSnapshot: textRegex });
+      }
     }
-    const matchingItems = await SalesInvoiceItemModel.find({
-      ownerId: user.ownerId,
-      ...(branchScope ? { branchId: branchScope } : {}),
-      $or: itemMatchClauses,
-    })
-      .select("salesInvoiceId")
-      .sort({ soldAt: -1 })
-      .limit(200)
-      .lean();
+
+    const matchingItems = itemMatchClauses.length
+      ? await SalesInvoiceItemModel.find({
+          ownerId: user.ownerId,
+          ...(branchScope ? { branchId: branchScope } : {}),
+          $expr: {
+            $gt: ["$quantity", { $ifNull: ["$returnedQuantity", 0] }],
+          },
+          $or: itemMatchClauses,
+        })
+          .select("salesInvoiceId")
+          .sort({ soldAt: -1 })
+          .limit(500)
+          .lean()
+      : [];
 
     const invoiceIdsFromItems = [
       ...new Set(matchingItems.map((i) => String(i.salesInvoiceId))),
     ].map((id) => toObjectId(id));
 
-    saleFilter.$or = [
-      { invoiceNumber: rx },
-      ...(invoiceIdsFromItems.length
-        ? [{ _id: { $in: invoiceIdsFromItems } }]
-        : []),
-    ];
+    if (hasStrictItemFilter) {
+      if (!invoiceIdsFromItems.length) {
+        return emptyResult();
+      }
+      saleAndClauses.push({ _id: { $in: invoiceIdsFromItems } });
+    } else if (genericQ) {
+      const qInvRx = new RegExp(escapeRegex(genericQ), "i");
+      saleAndClauses.push({
+        $or: [
+          { invoiceNumber: qInvRx },
+          ...(invoiceIdsFromItems.length
+            ? [{ _id: { $in: invoiceIdsFromItems } }]
+            : []),
+        ],
+      });
+    }
   }
+
+  const saleFilter =
+    saleAndClauses.length === 1 ? saleAndClauses[0] : { $and: saleAndClauses };
 
   const [sales, total] = await Promise.all([
     SalesInvoiceModel.find(saleFilter)
@@ -1095,7 +1318,7 @@ export const searchSalesForReturn = async (query, user) => {
   ]);
 
   if (!sales.length) {
-    return { count: 0, data: [], meta: buildMeta({ ...p, total }) };
+    return emptyResult();
   }
 
   const items = await SalesInvoiceItemModel.find({
@@ -1113,11 +1336,27 @@ export const searchSalesForReturn = async (query, user) => {
     itemsBySale.set(k, arr);
   }
 
-  const data = sales.map((s) =>
+  const serializedSales = sales.map((s) =>
     serializeSale(s, itemsBySale.get(String(s._id)) ?? [], user.role),
   );
 
-  return { count: data.length, data, meta: buildMeta({ ...p, total }) };
+  // If generic `q` matched an invoice by invoiceNumber directly, keep all its returnable items
+  const matches = buildReturnableMatches(serializedSales, {
+    hasItemFilter: hasStrictItemFilter,
+    matchedMedicineIdSet,
+    legacyUniqueBarcodes,
+    textRegex,
+    barcodeRegex,
+  });
+
+  const data = matches.map((m) => m.invoice);
+
+  return {
+    count: matches.length,
+    matches,
+    data,
+    meta: buildMeta({ ...p, total }),
+  };
 };
 
 export const getSalesReturn = async (id, user) => {

@@ -1,5 +1,6 @@
 import mongoose from "mongoose";
 import {
+  CustomerTypeEnum,
   PaymentMethodEnum,
   SalePaymentStatusEnum,
   SalePaymentSummaryEnum,
@@ -56,6 +57,11 @@ const salesInvoiceSchema = new mongoose.Schema(
           phone: { type: String, trim: true, maxlength: 25 },
           normalizedPhone: { type: String, trim: true, maxlength: 25 },
           name: { type: String, trim: true, maxlength: 120 },
+          customerType: {
+            type: String,
+            enum: Object.values(CustomerTypeEnum),
+            default: CustomerTypeEnum.INDIVIDUAL,
+          },
           address: { type: String, trim: true, maxlength: 300 },
         },
         { _id: false },
@@ -159,6 +165,11 @@ const salesInvoiceSchema = new mongoose.Schema(
 
 salesInvoiceSchema.index({ ownerId: 1, invoiceNumber: 1 }, { unique: true });
 salesInvoiceSchema.index({ ownerId: 1, customerId: 1, soldAt: -1 });
+salesInvoiceSchema.index({
+  ownerId: 1,
+  "customerSnapshot.normalizedPhone": 1,
+  soldAt: -1,
+});
 salesInvoiceSchema.index({ ownerId: 1, branchId: 1, soldAt: -1 });
 salesInvoiceSchema.index({ ownerId: 1, cashierId: 1, soldAt: -1 });
 salesInvoiceSchema.index({ shiftId: 1, soldAt: -1 });

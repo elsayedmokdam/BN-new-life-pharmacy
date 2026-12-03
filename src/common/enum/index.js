@@ -56,6 +56,11 @@ export const SalePaymentStatusEnum = {
   UNPAID: "unpaid",
 };
 
+export const CustomerTypeEnum = {
+  INDIVIDUAL: "individual",
+  INSTITUTION: "institution",
+};
+
 export const CustomerLedgerTypeEnum = {
   SALE_CHARGE: "sale_charge",
   SALE_PAYMENT: "sale_payment",
@@ -103,17 +108,46 @@ export const MedicineRegistrationStatusEnum = {
   UNKNOWN: "unknown",
 };
 
+export const DosageFormEnum = {
+  TABLET: "Tablet",
+  CAPSULE: "Capsule",
+  SYRUP: "Syrup",
+  INJECTION: "Injection",
+  CREAM: "Cream",
+  OINTMENT: "Ointment",
+  SUPPOSITORY: "Suppository",
+  DROPS: "Drops",
+  SPRAY: "Spray",
+  SUSPENSION: "Suspension",
+  GEL: "Gel",
+  SACHET: "Sachet",
+  AMPOULE: "Ampoule",
+  VIAL: "Vial",
+  INHALER: "Inhaler",
+  LOTION: "Lotion",
+  SOLUTION: "Solution",
+  POWDER: "Powder",
+  OTHER: "Other",
+};
+
 export const PackagingTypeEnum = {
   WHOLE_PACK: "whole_pack",
   STRIP_PACK: "strip_pack",
   BOTTLE: "bottle",
-  TUBE: "tube",
+  CREAM: "cream",
+  OINTMENT: "ointment",
   AMPOULE: "ampoule",
   VIAL: "vial",
   SACHET: "sachet",
   SUPPOSITORY: "suppository",
   OTHER: "other",
 };
+
+// Includes legacy "tube" solely so existing un-migrated MongoDB records remain readable until migration runs
+export const LegacyReadablePackagingTypes = [
+  ...Object.values(PackagingTypeEnum),
+  "tube",
+];
 
 export const SaleUnitEnum = {
   PACK: "pack",

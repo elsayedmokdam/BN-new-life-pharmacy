@@ -67,6 +67,10 @@ export const serializeSale = (sale, items = [], role) => {
         saleUnitPriceMinor: it.saleUnitPriceMinor ?? it.unitSellingPriceMinor,
         quantity: it.quantity,
         returnedQuantity: it.returnedQuantity,
+        remainingReturnable: Math.max(
+          0,
+          (it.quantity ?? 0) - (it.returnedQuantity ?? 0),
+        ),
         unitSellingPriceMinor: it.unitSellingPriceMinor,
         discountMinor: it.discountMinor,
         lineTotalMinor: it.lineTotalMinor,

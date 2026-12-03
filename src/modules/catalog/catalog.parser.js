@@ -2,23 +2,24 @@ import { parseScannedBarcode } from "../medicine/barcode.parser.js";
 import { classifyMedicinePackaging } from "../medicine/packaging.util.js";
 
 const DOSAGE_FORM_PATTERNS = [
-  [/\bf\.?c\.?\s*tabs?\b|\btablets?\b|\btabs?\b/i, "Tablets"],
-  [/\bcaps(?:ules?)?\b|\bh\.?g\.?\s*caps/i, "Capsules"],
+  [/\bf\.?c\.?\s*tabs?\b|\btablets?\b|\btabs?\b/i, "Tablet"],
+  [/\bcaps(?:ules?)?\b|\bh\.?g\.?\s*caps/i, "Capsule"],
   [/\bsyrup\b/i, "Syrup"],
   [/\bsusp(?:ension)?\b/i, "Suspension"],
-  [/\bcream\b/i, "Cream"],
-  [/\boint(?:ment)?\b/i, "Ointment"],
-  [/\bgel\b/i, "Gel"],
-  [/\bsachets?\b/i, "Sachets"],
-  [/\bamp(?:oule)?s?\b/i, "Ampoules"],
-  [/\bvials?\b/i, "Vials"],
+  [/\boint(?:ments?)?\b/i, "Ointment"],
+  [/\bcreams?\b/i, "Cream"],
+  [/\bgels?\b/i, "Gel"],
+  [/\bsachets?\b/i, "Sachet"],
+  [/\bamp(?:oule)?s?\b/i, "Ampoule"],
+  [/\bvials?\b/i, "Vial"],
   [/\bspray\b/i, "Spray"],
   [/\bdrops?\b/i, "Drops"],
-  [/\bsupp(?:ositor(?:y|ies))?\b/i, "Suppositories"],
+  [/\bsupp(?:ositor(?:y|ies))?\b|\bovules?\b/i, "Suppository"],
   [/\binhaler\b/i, "Inhaler"],
   [/\blotion\b/i, "Lotion"],
   [/\bsolution\b|\bsoln\b/i, "Solution"],
-  [/\bcartridges?\b|\bpen\b/i, "Injection"],
+  [/\bpowder\b/i, "Powder"],
+  [/\binj(?:ection)?\b|\bcartridges?\b|\bpen\b/i, "Injection"],
 ];
 
 export const normalizeReferenceText = (value) =>

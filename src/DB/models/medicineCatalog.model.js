@@ -1,5 +1,8 @@
 import mongoose from "mongoose";
-import { PackagingTypeEnum } from "../../common/enum/index.js";
+import {
+  LegacyReadablePackagingTypes,
+  PackagingTypeEnum,
+} from "../../common/enum/index.js";
 
 const medicineCatalogSchema = new mongoose.Schema(
   {
@@ -54,6 +57,16 @@ const medicineCatalogSchema = new mongoose.Schema(
       maxlength: 100,
       default: "",
     },
+    legacyDosageForm: {
+      type: String,
+      trim: true,
+      maxlength: 100,
+      default: null,
+    },
+    dosageFormReviewRequired: {
+      type: Boolean,
+      default: false,
+    },
     strength: {
       type: String,
       trim: true,
@@ -90,7 +103,7 @@ const medicineCatalogSchema = new mongoose.Schema(
     },
     packagingType: {
       type: String,
-      enum: Object.values(PackagingTypeEnum),
+      enum: LegacyReadablePackagingTypes,
       default: PackagingTypeEnum.WHOLE_PACK,
     },
     referencePriceMinor: {

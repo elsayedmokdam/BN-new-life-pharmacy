@@ -46,6 +46,7 @@ import {
   startOfTodayUtc,
 } from "../accounting/fefo.service.js";
 import { parseScannedBarcode } from "../medicine/barcode.parser.js";
+import { buildBarcodeMatchClause } from "../medicine/barcodeSearch.service.js";
 import { getTenantSettings } from "../settings/settings.service.js";
 import {
   serializeBatchRow,
@@ -80,17 +81,17 @@ export const listInventory = async (query, user) => {
   if (query.search) {
     const s = query.search.trim();
     const rx = new RegExp(escapeRegex(s), "i");
-    const parsed = parseScannedBarcode(s);
-    const candidates = parsed.lookupCandidates.length
-      ? parsed.lookupCandidates
-      : [s];
-    const alt = await MedicineBarcodeModel.find({
-      barcode: { $in: candidates },
-      isActive: { $ne: false },
-      $or: [{ ownerId: null }, { ownerId: user.ownerId }],
-    })
-      .select("medicineId")
-      .lean();
+    const bcClause = buildBarcodeMatchClause("barcode", s);
+    const alt = bcClause
+      ? await MedicineBarcodeModel.find({
+          ...bcClause,
+          isActive: { $ne: false },
+          $or: [{ ownerId: null }, { ownerId: user.ownerId }],
+        })
+          .select("medicineId")
+          .limit(100)
+          .lean()
+      : [];
     const meds = await MedicineModel.find({
       $and: [
         {
@@ -102,9 +103,10 @@ export const listInventory = async (query, user) => {
         {
           $or: [
             { brandName: rx },
+            { brandNameAr: rx },
             { genericName: rx },
             { activeIngredient: rx },
-            { barcode: { $in: candidates } },
+            ...(bcClause ? [bcClause] : []),
             ...(alt.length ? [{ _id: { $in: alt.map((a) => a.medicineId) } }] : []),
           ],
         },
@@ -157,17 +159,17 @@ export const searchCrossBranchAvailability = async (query, user) => {
   } else if (query.barcode || query.search) {
     const s = (query.barcode ?? query.search).trim();
     const rx = new RegExp(escapeRegex(s), "i");
-    const parsed = parseScannedBarcode(s);
-    const candidates = parsed.lookupCandidates.length
-      ? parsed.lookupCandidates
-      : [s];
-    const alt = await MedicineBarcodeModel.find({
-      barcode: { $in: candidates },
-      isActive: { $ne: false },
-      $or: [{ ownerId: null }, { ownerId: user.ownerId }],
-    })
-      .select("medicineId")
-      .lean();
+    const bcClause = buildBarcodeMatchClause("barcode", s);
+    const alt = bcClause
+      ? await MedicineBarcodeModel.find({
+          ...bcClause,
+          isActive: { $ne: false },
+          $or: [{ ownerId: null }, { ownerId: user.ownerId }],
+        })
+          .select("medicineId")
+          .limit(50)
+          .lean()
+      : [];
     const meds = await MedicineModel.find({
       $and: [
         {
@@ -178,7 +180,7 @@ export const searchCrossBranchAvailability = async (query, user) => {
         },
         {
           $or: [
-            { barcode: { $in: candidates } },
+            ...(bcClause ? [bcClause] : []),
             { brandName: rx },
             { brandNameAr: rx },
             { genericName: rx },

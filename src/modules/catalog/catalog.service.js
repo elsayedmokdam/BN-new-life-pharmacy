@@ -29,6 +29,8 @@ import {
   TenantMedicineSettingModel,
 } from "../../DB/models/index.js";
 import { parseScannedBarcode } from "../medicine/barcode.parser.js";
+import { buildBarcodeMatchClause } from "../medicine/barcodeSearch.service.js";
+import { normalizeDosageForm } from "../medicine/dosageForm.util.js";
 import { getMedicine, identifyMedicineByBarcode } from "../medicine/medicine.service.js";
 import {
   classifyMedicinePackaging,
@@ -120,24 +122,22 @@ export const searchReferenceCatalog = async (query) => {
   }
 
   if (query.barcode) {
-    const parsed = parseScannedBarcode(query.barcode);
-    const candidates = parsed.lookupCandidates.length
-      ? parsed.lookupCandidates
-      : [query.barcode.trim()];
+    const bcPrimary = buildBarcodeMatchClause("barcode", query.barcode);
+    const bcArray = buildBarcodeMatchClause("barcodes", query.barcode);
     filter.$or = [
-      { barcode: { $in: candidates } },
-      { barcodes: { $in: candidates } },
+      ...(bcPrimary ? [bcPrimary] : []),
+      ...(bcArray ? [bcArray] : []),
     ];
   } else if (query.search) {
     const s = query.search.trim();
     const rx = new RegExp(escapeRegex(s), "i");
     const norm = normalizeReferenceText(s);
     const normRx = new RegExp(escapeRegex(norm), "i");
-    const parsed = parseScannedBarcode(s);
-    const candidates = parsed.lookupCandidates.length ? parsed.lookupCandidates : [s];
+    const bcPrimary = buildBarcodeMatchClause("barcode", s);
+    const bcArray = buildBarcodeMatchClause("barcodes", s);
     filter.$or = [
-      { barcode: { $in: candidates } },
-      { barcodes: { $in: candidates } },
+      ...(bcPrimary ? [bcPrimary] : []),
+      ...(bcArray ? [bcArray] : []),
       { nameEn: rx },
       { normalizedName: normRx },
       { nameAr: rx },
@@ -443,7 +443,12 @@ export const confirmAndLinkCatalogMedicine = async (input, user, ip) => {
         existingDoc.activeIngredient = input.activeIngredient;
       if (input.concentration !== undefined)
         existingDoc.concentration = input.concentration;
-      if (input.dosageForm !== undefined) existingDoc.dosageForm = input.dosageForm;
+      if (input.dosageForm !== undefined) {
+        existingDoc.dosageForm = normalizeDosageForm(input.dosageForm, {
+          rejectTube: true,
+        });
+        existingDoc.dosageFormReviewRequired = false;
+      }
       if (input.packageSize !== undefined) existingDoc.packageSize = input.packageSize;
       if (input.manufacturer !== undefined) existingDoc.manufacturer = input.manufacturer;
       if (input.unitOfMeasurement !== undefined)
@@ -608,10 +613,14 @@ export const confirmAndLinkCatalogMedicine = async (input, user, ip) => {
   }
 
   // 4. Create new persisted tenant (or global) MedicineModel — NEVER modifies stock!
+  const normalizedDosageForm =
+    input.dosageForm !== undefined
+      ? normalizeDosageForm(input.dosageForm, { rejectTube: true })
+      : undefined;
   let catalogDefaults = classifyMedicinePackaging({
     nameEn: input.brandName,
     nameAr: input.brandNameAr,
-    dosageForm: input.dosageForm,
+    dosageForm: normalizedDosageForm,
     units: 1,
   });
   if (input.catalogRefId) {
@@ -622,7 +631,7 @@ export const confirmAndLinkCatalogMedicine = async (input, user, ip) => {
       catalogDefaults = classifyMedicinePackaging({
         nameEn: refDoc.nameEn,
         nameAr: refDoc.nameAr,
-        dosageForm: input.dosageForm || refDoc.dosageForm,
+        dosageForm: normalizedDosageForm || refDoc.dosageForm,
         units: refDoc.unitsPerPackage ?? 1,
       });
     }
@@ -645,7 +654,7 @@ export const confirmAndLinkCatalogMedicine = async (input, user, ip) => {
             manufacturer: input.manufacturer,
             activeIngredient: input.activeIngredient,
             concentration: input.concentration,
-            dosageForm: input.dosageForm,
+            dosageForm: normalizedDosageForm,
             packageSize: input.packageSize,
             unitOfMeasurement: input.unitOfMeasurement || "box",
             isStripBased: normalizedPkg.isStripBased,

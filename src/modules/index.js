@@ -21,3 +21,4 @@ export * from "./whatsapp/index.js";
 export * from "./activityLog/index.js";
 export * from "./settings/index.js";
 export * from "./file/index.js";
+export * from "./transaction/index.js";

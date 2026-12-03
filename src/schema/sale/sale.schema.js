@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { generalValidationFields as f } from "../../common/validation.js";
 import {
+  CustomerTypeEnum,
   ReturnConditionEnum,
   SaleStatusEnum,
   SaleUnitEnum,
@@ -34,6 +35,7 @@ export const createSaleSchema = (lang) =>
         .strictObject({
           phone: f.phone(lang),
           name: f.optionalText(120),
+          customerType: z.enum(Object.values(CustomerTypeEnum)).optional(),
           address: f.optionalText(300),
         })
         .optional(),
@@ -82,10 +84,13 @@ export const searchReturnableSalesSchema = (lang) =>
   z.object({
     query: z.strictObject({
       ...f.pagination,
+      medicineId: f.optionalId(lang),
+      medicineName: f.optionalText(120),
       q: f.optionalText(120),
       barcode: f.optionalText(256),
       invoiceNumber: f.optionalText(60),
       customerId: f.optionalId(lang),
+      customerPhone: f.optionalText(32),
       branchId: f.optionalId(lang),
       from: f.optionalDate(lang),
       to: f.optionalDate(lang),

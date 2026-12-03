@@ -63,6 +63,8 @@ const LABELS = {
     closedBy: "أُغلق بواسطة",
     packUnit: "علبة",
     stripUnit: "شريط",
+    individual: "فرد",
+    institution: "مؤسسة",
   },
   en: {
     salesInvoice: "Sales Invoice",
@@ -115,6 +117,8 @@ const LABELS = {
     closedBy: "Closed By",
     packUnit: "pack",
     stripUnit: "strip",
+    individual: "Individual",
+    institution: "Institution",
   },
 };
 
@@ -265,9 +269,14 @@ export const buildSalesInvoicePdf = (
     y += step;
   }
   if (sale.customer?.name || sale.customer?.phone) {
+    const custTypeLabel = sale.customer.customerType
+      ? Lbl[sale.customer.customerType]
+      : null;
     drawPair(
       Lbl.customer,
-      [sale.customer.name, sale.customer.phone].filter(Boolean).join(" · "),
+      [sale.customer.name, custTypeLabel, sale.customer.phone]
+        .filter(Boolean)
+        .join(" · "),
       y,
       { fontSize: fs },
     );

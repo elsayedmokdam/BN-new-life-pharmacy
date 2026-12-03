@@ -19,6 +19,7 @@ import { logActivity } from "../../common/services/activity.service.js";
 import { runInTransaction } from "../../common/services/db.transaction.js";
 import {
   buildMeta,
+  buildMultiFieldTextClause,
   escapeRegex,
   parsePagination,
   toObjectId,
@@ -34,6 +35,11 @@ import { assertBranchAccess } from "../../middleware/authorization.middleware.js
 import { previewFefoBatches } from "../accounting/fefo.service.js";
 import { getTenantSettings } from "../settings/settings.service.js";
 import { parseScannedBarcode } from "./barcode.parser.js";
+import { buildBarcodeMatchClause } from "./barcodeSearch.service.js";
+import {
+  buildDosageFormFilterRegex,
+  normalizeDosageForm,
+} from "./dosageForm.util.js";
 import {
   classifyMedicinePackaging,
   decomposeStockUnits,
@@ -130,6 +136,8 @@ const serializeMedicine = (
     activeIngredient: med.activeIngredient,
     concentration: med.concentration,
     dosageForm: med.dosageForm,
+    legacyDosageForm: med.legacyDosageForm ?? null,
+    dosageFormReviewRequired: Boolean(med.dosageFormReviewRequired),
     packageSize: med.packageSize,
     unitOfMeasurement: med.unitOfMeasurement,
     isStripBased,
@@ -226,58 +234,60 @@ export const listMedicines = async (query, user) => {
     filter.dataSource = query.dataSource;
   }
   if (query.dosageForm) {
-    filter.dosageForm = new RegExp(escapeRegex(query.dosageForm), "i");
+    const formRx = buildDosageFormFilterRegex(query.dosageForm);
+    if (formRx) filter.dosageForm = formRx;
   }
 
   if (query.barcode) {
-    const parsed = parseScannedBarcode(query.barcode);
-    const candidates = parsed.lookupCandidates.length
-      ? parsed.lookupCandidates
-      : [query.barcode.trim()];
-    const alt = await MedicineBarcodeModel.find({
-      barcode: { $in: candidates },
-      ...ACTIVE_BARCODE_FILTER,
-      ...barcodeScopeFilterForUser(user),
-    })
-      .select("medicineId")
-      .lean();
+    const bcClause = buildBarcodeMatchClause("barcode", query.barcode);
+    const alt = bcClause
+      ? await MedicineBarcodeModel.find({
+          ...bcClause,
+          ...ACTIVE_BARCODE_FILTER,
+          ...barcodeScopeFilterForUser(user),
+        })
+          .select("medicineId")
+          .limit(100)
+          .lean()
+      : [];
     filter.$and = [
       {
         $or: [
-          { barcode: { $in: candidates } },
+          ...(bcClause ? [bcClause] : []),
           ...(alt.length ? [{ _id: { $in: alt.map((a) => a.medicineId) } }] : []),
         ],
       },
     ];
   } else if (query.search) {
     const s = query.search.trim();
-    const rx = new RegExp(escapeRegex(s), "i");
-    const parsed = parseScannedBarcode(s);
-    const candidates = parsed.lookupCandidates.length
-      ? parsed.lookupCandidates
-      : [s];
-    const alt = await MedicineBarcodeModel.find({
-      barcode: { $in: candidates },
-      ...ACTIVE_BARCODE_FILTER,
-      ...barcodeScopeFilterForUser(user),
-    })
-      .select("medicineId")
-      .lean();
-    filter.$and = [
-      {
-        $or: [
-          { brandName: rx },
-          { brandNameAr: rx },
-          { genericName: rx },
-          { alternativeNames: rx },
-          { activeIngredient: rx },
-          { concentration: rx },
-          { registrationNumber: rx },
-          { barcode: { $in: candidates } },
-          ...(alt.length ? [{ _id: { $in: alt.map((a) => a.medicineId) } }] : []),
-        ],
-      },
+    const textClause = buildMultiFieldTextClause(s, [
+      "brandName",
+      "brandNameAr",
+      "genericName",
+      "alternativeNames",
+      "activeIngredient",
+      "concentration",
+      "registrationNumber",
+    ]);
+    const bcClause = buildBarcodeMatchClause("barcode", s);
+    const alt = bcClause
+      ? await MedicineBarcodeModel.find({
+          ...bcClause,
+          ...ACTIVE_BARCODE_FILTER,
+          ...barcodeScopeFilterForUser(user),
+        })
+          .select("medicineId")
+          .limit(100)
+          .lean()
+      : [];
+    const orClauses = [
+      ...(textClause ? [textClause] : []),
+      ...(bcClause ? [bcClause] : []),
+      ...(alt.length ? [{ _id: { $in: alt.map((a) => a.medicineId) } }] : []),
     ];
+    if (orClauses.length) {
+      filter.$and = [{ $or: orClauses }];
+    }
   }
 
   const [rows, total] = await Promise.all([
@@ -296,59 +306,63 @@ export const lookupMedicines = async (query, user) => {
     await assertBranchAccess(user, query.branchId, { requireActive: false });
   }
 
+  const includeArchived =
+    query.includeArchived === true || query.includeArchived === "true";
+
   const filter = {
     ...catalogFilterForUser(user),
-    status: MedicineStatusEnum.ACTIVE,
+    ...(includeArchived ? {} : { status: MedicineStatusEnum.ACTIVE }),
   };
 
   if (query.barcode) {
-    const parsed = parseScannedBarcode(query.barcode);
-    const candidates = parsed.lookupCandidates.length
-      ? parsed.lookupCandidates
-      : [query.barcode.trim()];
-    const alt = await MedicineBarcodeModel.find({
-      barcode: { $in: candidates },
-      ...ACTIVE_BARCODE_FILTER,
-      ...barcodeScopeFilterForUser(user),
-    })
-      .select("medicineId")
-      .lean();
+    const bcClause = buildBarcodeMatchClause("barcode", query.barcode);
+    const alt = bcClause
+      ? await MedicineBarcodeModel.find({
+          ...bcClause,
+          ...ACTIVE_BARCODE_FILTER,
+          ...barcodeScopeFilterForUser(user),
+        })
+          .select("medicineId")
+          .limit(50)
+          .lean()
+      : [];
     filter.$and = [
       {
         $or: [
-          { barcode: { $in: candidates } },
+          ...(bcClause ? [bcClause] : []),
           ...(alt.length ? [{ _id: { $in: alt.map((a) => a.medicineId) } }] : []),
         ],
       },
     ];
   } else if (query.q) {
     const s = query.q.trim();
-    const rx = new RegExp(escapeRegex(s), "i");
-    const parsed = parseScannedBarcode(s);
-    const candidates = parsed.lookupCandidates.length
-      ? parsed.lookupCandidates
-      : [s];
-    const alt = await MedicineBarcodeModel.find({
-      barcode: { $in: candidates },
-      ...ACTIVE_BARCODE_FILTER,
-      ...barcodeScopeFilterForUser(user),
-    })
-      .select("medicineId")
-      .lean();
-    filter.$and = [
-      {
-        $or: [
-          { barcode: { $in: candidates } },
-          { brandName: rx },
-          { brandNameAr: rx },
-          { genericName: rx },
-          { alternativeNames: rx },
-          { activeIngredient: rx },
-          { concentration: rx },
-          ...(alt.length ? [{ _id: { $in: alt.map((a) => a.medicineId) } }] : []),
-        ],
-      },
+    const textClause = buildMultiFieldTextClause(s, [
+      "brandName",
+      "brandNameAr",
+      "genericName",
+      "alternativeNames",
+      "activeIngredient",
+      "concentration",
+    ]);
+    const bcClause = buildBarcodeMatchClause("barcode", s);
+    const alt = bcClause
+      ? await MedicineBarcodeModel.find({
+          ...bcClause,
+          ...ACTIVE_BARCODE_FILTER,
+          ...barcodeScopeFilterForUser(user),
+        })
+          .select("medicineId")
+          .limit(50)
+          .lean()
+      : [];
+    const orClauses = [
+      ...(bcClause ? [bcClause] : []),
+      ...(textClause ? [textClause] : []),
+      ...(alt.length ? [{ _id: { $in: alt.map((a) => a.medicineId) } }] : []),
     ];
+    if (orClauses.length) {
+      filter.$and = [{ $or: orClauses }];
+    }
   }
 
   const meds = await MedicineModel.find(filter)
@@ -658,10 +672,15 @@ export const createMedicine = async (input, user, ip) => {
     }
   }
 
+  const normalizedDosageForm =
+    input.dosageForm !== undefined
+      ? normalizeDosageForm(input.dosageForm, { rejectTube: true })
+      : undefined;
+
   const defaultPkg = classifyMedicinePackaging({
     nameEn: input.brandName,
     nameAr: input.brandNameAr,
-    dosageForm: input.dosageForm,
+    dosageForm: normalizedDosageForm,
     units: 1,
   });
   const normalizedPkg = normalizePackagingInput(input, defaultPkg);
@@ -682,7 +701,7 @@ export const createMedicine = async (input, user, ip) => {
             manufacturer: input.manufacturer,
             activeIngredient: input.activeIngredient,
             concentration: input.concentration,
-            dosageForm: input.dosageForm,
+            dosageForm: normalizedDosageForm,
             packageSize: input.packageSize,
             unitOfMeasurement: input.unitOfMeasurement ?? "box",
             isStripBased: normalizedPkg.isStripBased,
@@ -875,6 +894,12 @@ export const updateMedicine = async (id, patch, user, ip) => {
       });
     }
     medFields.barcode = parsed.barcode;
+  }
+  if (medFields.dosageForm !== undefined) {
+    medFields.dosageForm = normalizeDosageForm(medFields.dosageForm, {
+      rejectTube: true,
+    });
+    medFields.dosageFormReviewRequired = false;
   }
   Object.assign(med, medFields);
   try {

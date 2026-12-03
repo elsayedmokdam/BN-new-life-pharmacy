@@ -41,6 +41,7 @@ test("HTTP contract: all protected endpoints reject unauthenticated requests wit
     ["post", "/catalog/confirm-link"],
     ["get", "/medicines/barcode/4006381333931"],
     ["post", "/medicines/scan-barcode"],
+    ["get", "/barcodes/search?q=6223"],
     ["post", "/barcodes/parse"],
     ["get", "/inventory"],
     ["get", "/inventory/transfers"],
@@ -66,6 +67,7 @@ test("HTTP contract: all protected endpoints reject unauthenticated requests wit
     ["get", "/dashboard/admin"],
     ["get", "/activity-logs"],
     ["get", "/notifications"],
+    ["get", "/transactions/status?type=sale&idempotencyKey=pos-test-1234"],
   ];
   for (const [method, path] of routes) {
     const res = await request(app)[method](path);

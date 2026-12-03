@@ -1,5 +1,8 @@
 import { z } from "zod";
+import { CustomerTypeEnum } from "../../common/enum/index.js";
 import { generalValidationFields as f } from "../../common/validation.js";
+
+const customerTypeValues = Object.values(CustomerTypeEnum);
 
 export const listCustomersSchema = () =>
   z.object({
@@ -8,6 +11,7 @@ export const listCustomersSchema = () =>
       phone: z.string().trim().max(30).optional(),
       code: z.string().trim().max(12).optional(),
       balanceFilter: z.enum(["debt", "credit", "zero"]).optional(),
+      customerType: z.enum(customerTypeValues).optional(),
       status: z.enum(["active", "inactive"]).optional(),
     }),
     headers: f.header(),
@@ -18,6 +22,7 @@ export const createCustomerSchema = (lang) =>
     body: z.strictObject({
       phone: f.phone(lang),
       name: f.optionalText(120),
+      customerType: z.enum(customerTypeValues).default(CustomerTypeEnum.INDIVIDUAL),
       address: f.optionalText(300),
       notes: f.optionalText(1000),
     }),
@@ -30,6 +35,7 @@ export const updateCustomerSchema = (lang) =>
     body: z.strictObject({
       phone: f.optionalPhone(lang),
       name: f.optionalText(120),
+      customerType: z.enum(customerTypeValues).optional(),
       address: f.optionalText(300),
       notes: f.optionalText(1000),
       status: z.enum(["active", "inactive"]).optional(),

@@ -31,6 +31,7 @@ import {
   staffController,
   subscriptionController,
   supplierController,
+  transactionController,
   whatsappController,
 } from "./modules/index.js";
 
@@ -88,6 +89,7 @@ export const createApp = () => {
   app.use("/activity-logs", activityLogController);
   app.use("/settings", settingsController);
   app.use("/files", fileController);
+  app.use("/transactions", transactionController);
 
   app.use("/{*splat}", (req, res, next) => {
     next(NotFoundException({ message: "Route not found" }));

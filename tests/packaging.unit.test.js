@@ -56,7 +56,7 @@ test("packaging classifier: tablets/capsules with units>=2 are strip-based; crea
   });
   assert.equal(noisyCream.isStripBased, false);
   assert.equal(noisyCream.stripsPerPack, 1);
-  assert.equal(noisyCream.packagingType, "tube");
+  assert.equal(noisyCream.packagingType, "cream");
 
   const noisySyrup = classifyMedicinePackaging({
     nameEn: "almyra-spg 200 ceip/unit syrup 100 ml",
@@ -263,7 +263,7 @@ test("catalog parser attaches packaging classification to eg_drugs records", () 
   assert.equal(docs[0].packagingType, "strip_pack");
   assert.equal(docs[1].isStripBased, false);
   assert.equal(docs[1].stripsPerPack, 1);
-  assert.equal(docs[1].packagingType, "tube");
+  assert.equal(docs[1].packagingType, "cream");
 });
 
 test("API schemas accept scanner confirm-link edits, packaging fields, and pack/strip sale & return fields", () => {

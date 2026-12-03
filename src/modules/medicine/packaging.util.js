@@ -7,7 +7,9 @@ import { divRoundHalfUp } from "../accounting/money.js";
  * the raw source `units` column has >= 2 (e.g., 5 ampoules, 20 sachets, noisy cream/syrup rows).
  */
 const NON_STRIP_FORM_PATTERNS = [
-  [/\b(?:cream|oint(?:ment)?|gel|balm|paste|foam)\b|كريم|مرهم|جل/i, PackagingTypeEnum.TUBE],
+  [/\b(?:oint(?:ments?)?)\b|مرهم/i, PackagingTypeEnum.OINTMENT],
+  [/\b(?:creams?)\b|كريم/i, PackagingTypeEnum.CREAM],
+  [/\b(?:gels?|balm|paste|foam)\b|جل/i, PackagingTypeEnum.OTHER],
   [/\b(?:syrup|susp(?:ension)?|elixir|solution|soln|drops?|spray|mouthwash|gargle|lotion|shampoo|wash|cleanser|serum|oil|inhaler|nebule|enema|bottle)\b|شراب|معلق|نقط|قطرة|بخاخ|لوشن|غسول|شامبو|زجاجة/i, PackagingTypeEnum.BOTTLE],
   [/\b(?:amp(?:oule)?s?|inj(?:ection)?|infusion|syringe|prefilled|pen|cartridge)\b|أمبول|امبول|حقن|حقنة/i, PackagingTypeEnum.AMPOULE],
   [/\b(?:vials?)\b|فيال/i, PackagingTypeEnum.VIAL],

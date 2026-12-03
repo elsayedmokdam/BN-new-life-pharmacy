@@ -3,6 +3,7 @@ import {
   CashDirectionEnum,
   CashTransactionTypeEnum,
   CustomerLedgerTypeEnum,
+  CustomerTypeEnum,
   PaymentMethodEnum,
   ShiftStatusEnum,
 } from "../../common/enum/index.js";
@@ -57,6 +58,21 @@ export const listCustomers = async (query, user) => {
 
   const filter = { ownerId: user.ownerId };
   if (query.status) filter.status = query.status;
+  if (query.customerType) {
+    if (query.customerType === CustomerTypeEnum.INDIVIDUAL) {
+      filter.$and = [
+        {
+          $or: [
+            { customerType: CustomerTypeEnum.INDIVIDUAL },
+            { customerType: { $exists: false } },
+            { customerType: null },
+          ],
+        },
+      ];
+    } else {
+      filter.customerType = query.customerType;
+    }
+  }
   if (query.balanceFilter === "debt") filter.balanceMinor = { $lt: 0 };
   else if (query.balanceFilter === "credit") filter.balanceMinor = { $gt: 0 };
   else if (query.balanceFilter === "zero") filter.balanceMinor = 0;
@@ -85,7 +101,16 @@ export const listCustomers = async (query, user) => {
     CustomerModel.countDocuments(filter),
   ]);
 
-  return { count: rows.length, data: rows, meta: buildMeta({ ...p, total }) };
+  const normalizedRows = rows.map((r) => ({
+    ...r,
+    customerType: r.customerType || CustomerTypeEnum.INDIVIDUAL,
+  }));
+
+  return {
+    count: normalizedRows.length,
+    data: normalizedRows,
+    meta: buildMeta({ ...p, total }),
+  };
 };
 
 export const getCustomer = async (id, user) => {
@@ -94,7 +119,10 @@ export const getCustomer = async (id, user) => {
     ownerId: user.ownerId,
   }).lean();
   if (!doc) throw NotFoundException({ message: "Customer not found" });
-  return doc;
+  return {
+    ...doc,
+    customerType: doc.customerType || CustomerTypeEnum.INDIVIDUAL,
+  };
 };
 
 export const createCustomer = async (input, user, ip) => {
@@ -126,6 +154,7 @@ export const createCustomer = async (input, user, ip) => {
         phone: input.phone.trim(),
         normalizedPhone,
         name: input.name,
+        customerType: input.customerType || CustomerTypeEnum.INDIVIDUAL,
         address: input.address,
         notes: input.notes,
         createdBy: user._id,
@@ -157,6 +186,7 @@ export const createCustomer = async (input, user, ip) => {
       codeTier: created.codeTier,
       phone: created.phone,
       name: created.name,
+      customerType: created.customerType,
     },
     ip,
   });
@@ -174,6 +204,7 @@ export const updateCustomer = async (id, patch, user, ip) => {
   const oldValues = {
     phone: doc.phone,
     name: doc.name,
+    customerType: doc.customerType || CustomerTypeEnum.INDIVIDUAL,
     address: doc.address,
     status: doc.status,
   };
@@ -199,6 +230,7 @@ export const updateCustomer = async (id, patch, user, ip) => {
     doc.phone = patch.phone.trim();
   }
   if (patch.name !== undefined) doc.name = patch.name;
+  if (patch.customerType !== undefined) doc.customerType = patch.customerType;
   if (patch.address !== undefined) doc.address = patch.address;
   if (patch.notes !== undefined) doc.notes = patch.notes;
   if (patch.status !== undefined) doc.status = patch.status;

@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import { CustomerTypeEnum } from "../../common/enum/index.js";
 
 const customerSchema = new mongoose.Schema(
   {
@@ -43,6 +44,12 @@ const customerSchema = new mongoose.Schema(
       trim: true,
       maxlength: 120,
     },
+    customerType: {
+      type: String,
+      enum: Object.values(CustomerTypeEnum),
+      default: CustomerTypeEnum.INDIVIDUAL,
+      required: true,
+    },
     address: {
       type: String,
       trim: true,
@@ -79,6 +86,7 @@ customerSchema.index(
   },
 );
 customerSchema.index({ ownerId: 1, balanceMinor: 1 });
+customerSchema.index({ ownerId: 1, customerType: 1 });
 customerSchema.index({ ownerId: 1, name: 1 });
 customerSchema.index({ ownerId: 1, createdAt: -1 });
 

@@ -1,5 +1,6 @@
 import mongoose from "mongoose";
 import {
+  LegacyReadablePackagingTypes,
   MedicineDataSourceEnum,
   MedicineRegistrationStatusEnum,
   MedicineScopeEnum,
@@ -53,6 +54,8 @@ const medicineSchema = new mongoose.Schema(
     activeIngredient: { type: String, trim: true, maxlength: 200 },
     concentration: { type: String, trim: true, maxlength: 80 },
     dosageForm: { type: String, trim: true, maxlength: 80 },
+    legacyDosageForm: { type: String, trim: true, maxlength: 80, default: null },
+    dosageFormReviewRequired: { type: Boolean, default: false },
     packageSize: { type: String, trim: true, maxlength: 80 },
     unitOfMeasurement: { type: String, default: "box", trim: true, maxlength: 40 },
     // Strip-based packaging configuration (explicit fields; never overload source `units`)
@@ -73,7 +76,7 @@ const medicineSchema = new mongoose.Schema(
     },
     packagingType: {
       type: String,
-      enum: Object.values(PackagingTypeEnum),
+      enum: LegacyReadablePackagingTypes,
       default: PackagingTypeEnum.WHOLE_PACK,
     },
     imageUrl: { type: String, trim: true, maxlength: 500 },
@@ -147,6 +150,8 @@ medicineSchema.index(
   },
 );
 medicineSchema.index({ scope: 1, ownerId: 1, status: 1 });
+medicineSchema.index({ scope: 1, ownerId: 1, dosageForm: 1, status: 1 });
+medicineSchema.index({ barcode: 1, status: 1, scope: 1, ownerId: 1 });
 medicineSchema.index({ brandName: 1 });
 medicineSchema.index({ brandNameAr: 1 });
 medicineSchema.index({ genericName: 1 });

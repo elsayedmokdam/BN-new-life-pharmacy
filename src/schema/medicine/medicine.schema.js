@@ -33,6 +33,7 @@ export const lookupMedicineSchema = (lang) =>
       q: z.string().trim().max(256).optional(),
       branchId: f.optionalId(lang),
       limit: z.string().optional(),
+      includeArchived: z.enum(["true", "false"]).optional(),
     }),
     headers: f.header(),
   });
@@ -61,6 +62,17 @@ export const parseBarcodeSchema = (lang) =>
   z.object({
     body: z.strictObject({
       barcode: f.scannedBarcode(lang),
+    }),
+    headers: f.header(),
+  });
+
+export const searchBarcodeSchema = (lang) =>
+  z.object({
+    query: z.strictObject({
+      q: z.string().trim().min(1).max(256),
+      branchId: f.optionalId(lang),
+      includeCatalog: z.enum(["true", "false"]).optional(),
+      limit: z.coerce.number().int().min(1).max(20).optional(),
     }),
     headers: f.header(),
   });
