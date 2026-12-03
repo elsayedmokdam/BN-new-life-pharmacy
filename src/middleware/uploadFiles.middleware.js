@@ -16,6 +16,16 @@ export const ALLOWED_DOC_MIMES = [
   "application/pdf",
 ];
 
+const MIME_LABELS = {
+  "image/jpeg": "JPEG",
+  "image/png": "PNG",
+  "image/webp": "WEBP",
+  "application/pdf": "PDF",
+};
+
+const formatAllowedMimes = (allowedMimes) =>
+  allowedMimes.map((m) => MIME_LABELS[m] ?? m).join(", ");
+
 const createUploader = (maxMb = MAX_UPLOAD_MB) =>
   multer({
     storage: multer.memoryStorage(),
@@ -58,7 +68,7 @@ export const fileUploadMiddleware =
         const detected = await fileTypeFromBuffer(req.file.buffer);
         if (!detected || !allowedMimes.includes(detected.mime)) {
           throw BadRequestException({
-            message: "Unsupported file format. Allowed: JPEG, PNG, WEBP, PDF",
+            message: `Unsupported file format. Allowed: ${formatAllowedMimes(allowedMimes)}`,
           });
         }
         req.uploadedFile = {
