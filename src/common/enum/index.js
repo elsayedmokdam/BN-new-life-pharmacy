@@ -1,0 +1,389 @@
+// Roles & Accounts
+export const RoleEnum = {
+  SUPER_ADMIN: "super_admin",
+  OWNER: "owner",
+  STAFF: "staff",
+};
+
+export const UserStatusEnum = {
+  ACTIVE: "active",
+  INACTIVE: "inactive",
+};
+
+export const LanguageEnum = { EN: 0, AR: 1 };
+export const LocaleCodeEnum = { AR: "ar", EN: "en" };
+export const ThemeEnum = { LIGHT: "light", DARK: "dark", SYSTEM: "system" };
+
+// Branches & Subscriptions
+export const BranchStatusEnum = {
+  ACTIVE: "active",
+  INACTIVE: "inactive",
+};
+
+export const SubscriptionPlanStatusEnum = {
+  ACTIVE: "active",
+  ARCHIVED: "archived",
+};
+
+export const SubscriptionStatusEnum = {
+  ACTIVE: "active",
+  GRACE_PERIOD: "grace_period",
+  EXPIRED: "expired",
+  SUSPENDED: "suspended",
+};
+
+// Employee-recorded manual payment methods (NO external payment gateways)
+export const PaymentMethodEnum = {
+  CASH: "cash",
+  WALLET: "wallet",
+  BANK_TRANSFER: "bank_transfer",
+  VISA: "visa",
+};
+
+export const SalePaymentSummaryEnum = {
+  CASH: "cash",
+  WALLET: "wallet",
+  BANK_TRANSFER: "bank_transfer",
+  VISA: "visa",
+  MIXED: "mixed",
+  CREDIT: "credit",
+  UNPAID: "unpaid",
+};
+
+export const SalePaymentStatusEnum = {
+  PAID: "paid",
+  PARTIAL: "partial",
+  UNPAID: "unpaid",
+};
+
+export const CustomerLedgerTypeEnum = {
+  SALE_CHARGE: "sale_charge",
+  SALE_PAYMENT: "sale_payment",
+  CREDIT_APPLIED: "credit_applied",
+  OVERPAYMENT_CREDIT: "overpayment_credit",
+  DEBT_COLLECTION: "debt_collection",
+  SALES_RETURN_CREDIT: "sales_return_credit",
+  MANUAL_ADJUSTMENT: "manual_adjustment",
+};
+
+export const DailyClosingStatusEnum = {
+  CLOSED: "closed",
+  REOPENED: "reopened",
+};
+
+// Medicine Catalog & Suppliers
+export const MedicineScopeEnum = {
+  GLOBAL: "global",
+  TENANT: "tenant",
+};
+
+export const MedicineStatusEnum = {
+  ACTIVE: "active",
+  ARCHIVED: "archived",
+};
+
+export const MedicineDataSourceEnum = {
+  EDA_OFFICIAL: "eda_official",
+  VERIFIED_LOCAL: "verified_local",
+  IMPORTED_UNVERIFIED: "imported_unverified",
+  EXTERNAL_SUGGESTION: "external_suggestion",
+  MANUAL: "manual",
+};
+
+export const MedicineVerificationStatusEnum = {
+  VERIFIED: "verified",
+  UNVERIFIED: "unverified",
+  PENDING_REVIEW: "pending_review",
+};
+
+export const MedicineRegistrationStatusEnum = {
+  REGISTERED: "registered",
+  UNDER_REVIEW: "under_review",
+  UNREGISTERED: "unregistered",
+  UNKNOWN: "unknown",
+};
+
+export const PackagingTypeEnum = {
+  WHOLE_PACK: "whole_pack",
+  STRIP_PACK: "strip_pack",
+  BOTTLE: "bottle",
+  TUBE: "tube",
+  AMPOULE: "ampoule",
+  VIAL: "vial",
+  SACHET: "sachet",
+  SUPPOSITORY: "suppository",
+  OTHER: "other",
+};
+
+export const SaleUnitEnum = {
+  PACK: "pack",
+  STRIP: "strip",
+};
+
+export const BarcodeFormatEnum = {
+  EAN13: "ean13",
+  EAN8: "ean8",
+  UPCA: "upca",
+  UPCE: "upce",
+  CODE128: "code128",
+  CODE39: "code39",
+  ITF: "itf",
+  GTIN14: "gtin14",
+  GS1_DATAMATRIX: "gs1_datamatrix",
+  GS1_128: "gs1_128",
+  QR: "qr",
+  OTHER: "other",
+};
+
+export const BarcodeTypeEnum = {
+  PRIMARY: "primary",
+  PACKAGE: "package",
+  BOX: "box",
+  STRIP: "strip",
+  MANUFACTURER: "manufacturer",
+  INTERNAL: "internal",
+};
+
+export const BarcodeSourceEnum = {
+  MANUAL: "manual",
+  SCANNER: "scanner",
+  OCR: "ocr",
+  EXTERNAL: "external",
+};
+
+export const SupplierStatusEnum = {
+  ACTIVE: "active",
+  INACTIVE: "inactive",
+};
+
+// Purchases & OCR
+export const PurchaseStatusEnum = {
+  DRAFT: "draft",
+  PROCESSING: "processing",
+  PENDING_REVIEW: "pending_review",
+  APPROVED: "approved",
+  REJECTED: "rejected",
+  CANCELLED: "cancelled",
+};
+
+export const PurchaseSourceEnum = {
+  MANUAL: "manual",
+  OCR: "ocr",
+};
+
+export const DiscountTypeEnum = {
+  PERCENT: "percent",
+  AMOUNT: "amount",
+};
+
+export const OcrJobStatusEnum = {
+  QUEUED: "queued",
+  PROCESSING: "processing",
+  COMPLETED: "completed",
+  FAILED: "failed",
+};
+
+// Inventory & Batches
+export const StockStatusEnum = {
+  IN_STOCK: "in_stock",
+  LOW_STOCK: "low_stock",
+  OUT_OF_STOCK: "out_of_stock",
+};
+
+export const BatchStatusEnum = {
+  ACTIVE: "active",
+  DEPLETED: "depleted",
+  EXPIRED: "expired",
+  RESET: "reset",
+};
+
+export const StockMovementTypeEnum = {
+  PURCHASE_IN: "purchase_in",
+  PURCHASE_CANCEL_OUT: "purchase_cancel_out",
+  PURCHASE_RETURN_OUT: "purchase_return_out",
+  SALE_OUT: "sale_out",
+  RETURN_IN: "return_in",
+  RETURN_DAMAGED_LOSS: "return_damaged_loss",
+  ADJUSTMENT_IN: "adjustment_in",
+  ADJUSTMENT_OUT: "adjustment_out",
+  TRANSFER_IN: "transfer_in",
+  TRANSFER_OUT: "transfer_out",
+  STOCK_RESET: "stock_reset",
+};
+
+export const StockAdjustmentTypeEnum = {
+  POSITIVE: "positive",
+  NEGATIVE: "negative",
+  DAMAGED: "damaged",
+  EXPIRED: "expired",
+  MISSING: "missing",
+  PHYSICAL_CORRECTION: "physical_correction",
+  STOCK_RESET: "stock_reset",
+};
+
+export const CostPolicyEnum = {
+  WEIGHTED_AVERAGE: "weighted_average",
+};
+
+// Sales & Returns
+export const SaleStatusEnum = {
+  COMPLETED: "completed",
+  PARTIALLY_RETURNED: "partially_returned",
+  FULLY_RETURNED: "fully_returned",
+};
+
+export const ReturnConditionEnum = {
+  SELLABLE: "sellable",
+  DAMAGED: "damaged",
+  EXPIRED: "expired",
+  OPENED: "opened",
+  QUARANTINED: "quarantined",
+};
+
+export const PurchaseReturnStatusEnum = {
+  PENDING_APPROVAL: "pending_approval",
+  APPROVED: "approved",
+  REJECTED: "rejected",
+};
+
+export const TransferStatusEnum = {
+  REQUESTED: "requested",
+  APPROVED: "approved",
+  COMPLETED: "completed",
+  REJECTED: "rejected",
+  CANCELLED: "cancelled",
+};
+
+// Shifts & Blind Cash Handover
+export const ShiftStatusEnum = {
+  OPEN: "open",
+  CLOSED: "closed",
+};
+
+export const DiscrepancyStatusEnum = {
+  BALANCED: "balanced",
+  SURPLUS: "surplus",
+  SHORTAGE: "shortage",
+};
+
+export const CashTransactionTypeEnum = {
+  SALE: "sale",
+  REFUND: "refund",
+  CUSTOMER_COLLECTION: "customer_collection",
+  EXPENSE: "expense",
+  DEPOSIT: "deposit",
+  WITHDRAWAL: "withdrawal",
+};
+
+export const CashDirectionEnum = {
+  IN: "in",
+  OUT: "out",
+};
+
+// Files
+export const FileCategoryEnum = {
+  PURCHASE_INVOICE: "purchase_invoice",
+  EXPENSE_RECEIPT: "expense_receipt",
+  SUBSCRIPTION_VOUCHER: "subscription_voucher",
+};
+
+// Notifications
+export const NotificationTypeEnum = {
+  LOW_STOCK: "low_stock",
+  NEAR_EXPIRY: "near_expiry",
+  EXPIRED_STOCK: "expired_stock",
+  DEAD_STOCK: "dead_stock",
+  SHIFT_HANDOVER: "shift_handover",
+  CASH_DISCREPANCY: "cash_discrepancy",
+  SUBSCRIPTION_EXPIRING: "subscription_expiring",
+  SUBSCRIPTION_UPDATED: "subscription_updated",
+  PURCHASE_PENDING_REVIEW: "purchase_pending_review",
+  SYSTEM: "system",
+};
+
+export const WhatsappFrequencyEnum = {
+  DAILY: "daily",
+  WEEKLY: "weekly",
+};
+
+// Audit Logs
+export const ActivityActionEnum = {
+  LOGIN: "login",
+  LOGIN_FAILED: "login_failed",
+  OTP_FAILED: "otp_failed",
+  LOGOUT: "logout",
+  PASSWORD_CHANGED: "password_changed",
+  PASSWORD_RESET: "password_reset",
+  OWNER_CREATED: "owner_created",
+  OWNER_UPDATED: "owner_updated",
+  OWNER_STATUS_CHANGED: "owner_status_changed",
+  SUBSCRIPTION_PLAN_CREATED: "subscription_plan_created",
+  SUBSCRIPTION_PLAN_UPDATED: "subscription_plan_updated",
+  SUBSCRIPTION_CREATED: "subscription_created",
+  SUBSCRIPTION_RENEWED: "subscription_renewed",
+  SUBSCRIPTION_STATUS_CHANGED: "subscription_status_changed",
+  SUBSCRIPTION_CASH_COLLECTED: "subscription_cash_collected",
+  BRANCH_CREATED: "branch_created",
+  BRANCH_UPDATED: "branch_updated",
+  BRANCH_STATUS_CHANGED: "branch_status_changed",
+  STAFF_CREATED: "staff_created",
+  STAFF_UPDATED: "staff_updated",
+  STAFF_PERMISSIONS_CHANGED: "staff_permissions_changed",
+  STAFF_STATUS_CHANGED: "staff_status_changed",
+  STAFF_PASSWORD_RESET: "staff_password_reset",
+  MEDICINE_CREATED: "medicine_created",
+  MEDICINE_UPDATED: "medicine_updated",
+  MEDICINE_ARCHIVED: "medicine_archived",
+  MEDICINE_VERIFIED: "medicine_verified",
+  MEDICINE_CATALOG_IMPORTED: "medicine_catalog_imported",
+  BARCODE_REGISTERED: "barcode_registered",
+  BARCODE_UPDATED: "barcode_updated",
+  BARCODE_DEACTIVATED: "barcode_deactivated",
+  SUPPLIER_CREATED: "supplier_created",
+  SUPPLIER_UPDATED: "supplier_updated",
+  CUSTOMER_CREATED: "customer_created",
+  CUSTOMER_UPDATED: "customer_updated",
+  CUSTOMER_COLLECTION_RECORDED: "customer_collection_recorded",
+  CUSTOMER_BALANCE_ADJUSTED: "customer_balance_adjusted",
+  DAILY_CLOSING_COMPLETED: "daily_closing_completed",
+  DAILY_CLOSING_REOPENED: "daily_closing_reopened",
+  PURCHASE_CREATED: "purchase_created",
+  PURCHASE_UPDATED: "purchase_updated",
+  PURCHASE_APPROVED: "purchase_approved",
+  PURCHASE_REJECTED: "purchase_rejected",
+  PURCHASE_CANCELLED: "purchase_cancelled",
+  PURCHASE_RETURN_CREATED: "purchase_return_created",
+  PURCHASE_RETURN_APPROVED: "purchase_return_approved",
+  PURCHASE_RETURN_REJECTED: "purchase_return_rejected",
+  SUPPLIER_CREDIT_CREATED: "supplier_credit_created",
+  OCR_JOB_CREATED: "ocr_job_created",
+  STOCK_ADJUSTED: "stock_adjusted",
+  STOCK_RESET: "stock_reset",
+  TRANSFER_REQUESTED: "transfer_requested",
+  TRANSFER_APPROVED: "transfer_approved",
+  TRANSFER_COMPLETED: "transfer_completed",
+  TRANSFER_REJECTED: "transfer_rejected",
+  SALE_CREATED: "sale_created",
+  RETURN_CREATED: "return_created",
+  RETURN_INSPECTED: "return_inspected",
+  SHIFT_OPENED: "shift_opened",
+  CASH_MOVEMENT_RECORDED: "cash_movement_recorded",
+  SHIFT_HANDOVER_COMPLETED: "shift_handover_completed",
+  EXPENSE_CREATED: "expense_created",
+  EXPENSE_UPDATED: "expense_updated",
+  EXPENSE_DELETED: "expense_deleted",
+  SETTINGS_UPDATED: "settings_updated",
+};
+
+// Financial Reports
+export const ReportKindEnum = {
+  SALES: "sales",
+  PURCHASES: "purchases",
+  PROFIT: "profit",
+  EXPENSES: "expenses",
+  INVENTORY_VALUATION: "inventory_valuation",
+  HANDOVERS: "handovers",
+  RETURNS: "returns",
+  BRANCH_COMPARISON: "branch_comparison",
+  STAFF_PERFORMANCE: "staff_performance",
+};

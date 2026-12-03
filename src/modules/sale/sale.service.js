@@ -1,0 +1,1831 @@
+import {
+  ActivityActionEnum,
+  BatchStatusEnum,
+  CashDirectionEnum,
+  CashTransactionTypeEnum,
+  CustomerLedgerTypeEnum,
+  NotificationTypeEnum,
+  PaymentMethodEnum,
+  ReturnConditionEnum,
+  RoleEnum,
+  SalePaymentSummaryEnum,
+  SaleStatusEnum,
+  ShiftStatusEnum,
+  StockMovementTypeEnum,
+  UserStatusEnum,
+} from "../../common/enum/index.js";
+import {
+  BadRequestException,
+  ForbiddenException,
+  NotFoundException,
+} from "../../common/exceptions/index.js";
+import { compare } from "../../common/security/index.js";
+import { logActivity } from "../../common/services/activity.service.js";
+import { runInTransaction } from "../../common/services/db.transaction.js";
+import {
+  notifyOwner,
+  resolveLowStockAlert,
+  upsertLowStockAlert,
+} from "../../common/services/notification.service.js";
+import {
+  buildMeta,
+  combineDateTime,
+  escapeRegex,
+  parsePagination,
+  toObjectId,
+} from "../../common/utils/index.js";
+import {
+  CashTransactionModel,
+  CustomerLedgerModel,
+  CustomerModel,
+  MedicineBarcodeModel,
+  MedicineModel,
+  nextSequence,
+  PharmacyStockModel,
+  ReturnInspectionModel,
+  SalePaymentModel,
+  SalesInvoiceItemModel,
+  SalesInvoiceModel,
+  SalesReturnItemModel,
+  SalesReturnModel,
+  ShiftModel,
+  StockBatchModel,
+  StockMovementModel,
+  TenantMedicineSettingModel,
+  UserModel,
+} from "../../DB/models/index.js";
+import {
+  allowedBranchFilter,
+  assertBranchAccess,
+} from "../../middleware/authorization.middleware.js";
+import {
+  computeReturnLineRefund,
+  computeWeightedAverageCost,
+} from "../accounting/costing.calc.js";
+import {
+  allocateFefoBatches,
+  previewFefoBatches,
+  refreshStockSummary,
+} from "../accounting/fefo.service.js";
+import { identifyMedicineByBarcode } from "../medicine/medicine.service.js";
+import { parseScannedBarcode } from "../medicine/barcode.parser.js";
+import {
+  decomposeStockUnits,
+  resolveEffectiveStripPriceMinor,
+  resolveSaleItemUnitsAndPricing,
+} from "../medicine/packaging.util.js";
+import { allocateCustomerCodeForTenant } from "../customer/customer.service.js";
+import { normalizePhoneNumber } from "../customer/phone.util.js";
+import { percentOf } from "../accounting/money.js";
+import {
+  computeInvoiceDiscount,
+  evaluateDiscountAuthorization,
+} from "./discount.calc.js";
+import { computeSaleSettlement } from "./payment.calc.js";
+import { getTenantSettings } from "../settings/settings.service.js";
+import { serializeReturn, serializeSale } from "./sale.serializer.js";
+
+/**
+ * Resolves a scanned barcode (1D or 2D GS1 DataMatrix) for POS dispensing.
+ * - Enforces tenant & branch isolation (`assertBranchAccess`)
+ * - Computes package unit & conversion factor
+ * - Previews eligible non-expired FEFO batch allocations (NEVER mutates stock)
+ * - Flags expired GS1 scans, archived medicines, or insufficient stock
+ */
+export const scanBarcodeForPos = async (
+  { barcode, branchId, requestedPackages = 1 },
+  user,
+) => {
+  await assertBranchAccess(user, branchId, { requireActive: true });
+
+  const identified = await identifyMedicineByBarcode(barcode, user, {
+    branchId,
+    includeExternal: false,
+  });
+
+  if (!identified.exists || !identified.medicine) {
+    return {
+      exists: false,
+      posReady: false,
+      reason: "not_found",
+      parsed: identified.parsed,
+      medicine: null,
+      barcodeRecord: null,
+      packageUnit: null,
+      conversionFactor: 1,
+      requestedPackages,
+      requestedBaseUnits: requestedPackages,
+      unitSellingPriceMinor: 0,
+      packageSellingPriceMinor: 0,
+      availableQuantity: 0,
+      expiredStockQuantity: 0,
+      eligibleBatches: [],
+      fefoPreview: [],
+      warnings: identified.parsed.warnings ?? [],
+    };
+  }
+
+  const med = identified.medicine;
+  const isStripBased = Boolean(med.isStripBased);
+  const stripsPerPack = isStripBased ? Math.max(2, med.stripsPerPack || 1) : 1;
+  const defaultSaleUnit = identified.defaultSaleUnit || "pack";
+  const conversionFactor = identified.conversionFactor || 1;
+  const packageUnit =
+    identified.packageUnit || med.unitOfMeasurement || "box";
+  const requestedBaseUnits = requestedPackages * conversionFactor;
+  const warnings = [...(identified.parsed.warnings ?? [])];
+
+  if (med.status !== "active") {
+    const packPrice =
+      identified.branchStock?.sellingPriceMinor ?? med.defaultSellingPriceMinor ?? 0;
+    const stripPrice =
+      identified.branchStock?.stripSellingPriceMinor ??
+      resolveEffectiveStripPriceMinor({
+        packSellingPriceMinor: packPrice,
+        stripsPerPack,
+        medStripPriceMinor: med.defaultStripSellingPriceMinor ?? null,
+      });
+    const avail = identified.branchStock?.availableQuantity ?? 0;
+    const breakdown = decomposeStockUnits(avail, stripsPerPack, isStripBased);
+    return {
+      exists: true,
+      posReady: false,
+      reason: "medicine_archived",
+      parsed: identified.parsed,
+      medicine: med,
+      barcodeRecord: identified.barcodeRecord,
+      isStripBased,
+      stripsPerPack,
+      defaultSaleUnit,
+      packageUnit,
+      conversionFactor,
+      requestedPackages,
+      requestedBaseUnits,
+      unitSellingPriceMinor: isStripBased ? stripPrice : packPrice,
+      packSellingPriceMinor: packPrice,
+      stripSellingPriceMinor: stripPrice,
+      packageSellingPriceMinor: packPrice,
+      availableQuantity: avail,
+      availableCompletePacks: breakdown.completePacks,
+      availableLooseStrips: breakdown.looseStrips,
+      expiredStockQuantity: identified.branchStock?.expiredStockQuantity ?? 0,
+      eligibleBatches: [],
+      fefoPreview: [],
+      warnings,
+    };
+  }
+
+  const settings = await getTenantSettings(user.ownerId);
+  const fefo = await previewFefoBatches({
+    ownerId: user.ownerId,
+    branchId: toObjectId(branchId),
+    medicineId: toObjectId(med._id),
+    requestedQty: isStripBased ? Math.min(requestedBaseUnits, 1) : requestedBaseUnits,
+    timezone: settings.timezone,
+  });
+
+  const packSellingPriceMinor =
+    identified.branchStock?.sellingPriceMinor ??
+    med.defaultSellingPriceMinor ??
+    0;
+  const stripSellingPriceMinor =
+    identified.branchStock?.stripSellingPriceMinor ??
+    resolveEffectiveStripPriceMinor({
+      packSellingPriceMinor,
+      stripsPerPack,
+      medStripPriceMinor: med.defaultStripSellingPriceMinor ?? null,
+    });
+  const unitSellingPriceMinor = isStripBased
+    ? stripSellingPriceMinor
+    : packSellingPriceMinor;
+  const packageSellingPriceMinor = isStripBased
+    ? packSellingPriceMinor
+    : packSellingPriceMinor * conversionFactor;
+  const breakdown = decomposeStockUnits(
+    fefo.availableQuantity,
+    stripsPerPack,
+    isStripBased,
+  );
+
+  if (identified.parsed.isExpired) {
+    warnings.push("Scanned package expiry date is expired — verify physical pack before dispensing");
+  }
+
+  let reason = "ok";
+  let posReady = true;
+  if (fefo.availableQuantity <= 0) {
+    posReady = false;
+    reason =
+      fefo.expiredStockQuantity > 0 ? "expired_only" : "out_of_stock";
+  } else if (!isStripBased && !fefo.canFulfill) {
+    posReady = false;
+    reason = "insufficient_stock";
+  }
+
+  return {
+    exists: true,
+    posReady,
+    reason,
+    parsed: identified.parsed,
+    medicine: med,
+    barcodeRecord: identified.barcodeRecord,
+    isStripBased,
+    stripsPerPack,
+    defaultSaleUnit:
+      isStripBased && fefo.availableQuantity < stripsPerPack
+        ? "strip"
+        : defaultSaleUnit,
+    packageUnit,
+    conversionFactor,
+    requestedPackages,
+    requestedBaseUnits,
+    unitSellingPriceMinor,
+    packSellingPriceMinor,
+    stripSellingPriceMinor,
+    packageSellingPriceMinor,
+    availableQuantity: fefo.availableQuantity,
+    availableCompletePacks: breakdown.completePacks,
+    availableLooseStrips: breakdown.looseStrips,
+    expiredStockQuantity: fefo.expiredStockQuantity,
+    eligibleBatches: fefo.eligibleBatches,
+    fefoPreview: fefo.previewAllocations,
+    warnings,
+  };
+};
+
+/**
+ * Atomic POS Sale supporting Cash, Wallet, Bank Transfer, Visa, Mixed/Split Payments,
+ * Customer Credit, Partial Payment (Debt), and Overpayment-to-Credit.
+ */
+export const createSale = async (input, user, ip) => {
+  await assertBranchAccess(user, input.branchId, { requireActive: true });
+
+  if (input.idempotencyKey) {
+    const existing = await SalesInvoiceModel.findOne({
+      cashierId: user._id,
+      idempotencyKey: input.idempotencyKey,
+    })
+      .select("_id")
+      .lean();
+    if (existing) {
+      return { sale: await getSale(existing._id, user), duplicate: true };
+    }
+  }
+
+  const settings = await getTenantSettings(user.ownerId);
+  const seq = await nextSequence(`sale_${user.ownerId}`);
+  const invoiceNumber = `INV-${String(seq).padStart(6, "0")}`;
+  const lowStockEvents = [];
+
+  const createdId = await runInTransaction(async (session) => {
+    // Require an active open shift on this branch
+    const shift = await ShiftModel.findOne({
+      ownerId: user.ownerId,
+      branchId: input.branchId,
+      status: ShiftStatusEnum.OPEN,
+    }).session(session);
+    if (!shift) {
+      throw BadRequestException({
+        message: "No active open shift on this branch. Open a shift before processing sales.",
+      });
+    }
+
+    // Resolve optional customer (by ID or inline phone find-or-create) and snapshot historical details
+    let customerDoc = null;
+    let resolvedCustomerId = null;
+    let customerSnapshot = null;
+    if (input.customerId) {
+      customerDoc = await CustomerModel.findOne({
+        _id: input.customerId,
+        ownerId: user.ownerId,
+      }).session(session);
+      if (!customerDoc) {
+        throw NotFoundException({ message: "Customer not found" });
+      }
+      resolvedCustomerId = customerDoc._id;
+      customerSnapshot = {
+        phone: customerDoc.phone,
+        normalizedPhone: customerDoc.normalizedPhone,
+        name: customerDoc.name,
+        address: customerDoc.address,
+      };
+    } else if (input.customer?.phone) {
+      const norm = normalizePhoneNumber(input.customer.phone);
+      customerDoc = await CustomerModel.findOne({
+        ownerId: user.ownerId,
+        normalizedPhone: norm,
+      }).session(session);
+      if (!customerDoc) {
+        const { code, tier } = await allocateCustomerCodeForTenant(
+          user.ownerId,
+          session,
+        );
+        [customerDoc] = await CustomerModel.create(
+          [
+            {
+              ownerId: user.ownerId,
+              customerCode: code,
+              codeTier: tier,
+              balanceMinor: 0,
+              phone: input.customer.phone.trim(),
+              normalizedPhone: norm,
+              name: input.customer.name,
+              address: input.customer.address,
+              createdBy: user._id,
+            },
+          ],
+          { session },
+        );
+      }
+      resolvedCustomerId = customerDoc._id;
+      customerSnapshot = {
+        phone: customerDoc.phone,
+        normalizedPhone: customerDoc.normalizedPhone,
+        name: input.customer.name ?? customerDoc.name,
+        address: input.customer.address ?? customerDoc.address,
+      };
+    }
+
+    let subtotalMinor = 0;
+    let totalLineDiscountsMinor = 0;
+    let totalCogsMinor = 0;
+    const preparedItems = [];
+    const now = new Date();
+
+    for (const reqItem of input.items) {
+      const med = await MedicineModel.findOne({
+        _id: reqItem.medicineId,
+        $or: [
+          { scope: "global", ownerId: null },
+          { scope: "tenant", ownerId: user.ownerId },
+        ],
+      })
+        .session(session)
+        .lean();
+      if (!med) {
+        throw NotFoundException({ message: "Medicine not found" });
+      }
+
+      const stock = await PharmacyStockModel.findOne({
+        ownerId: user.ownerId,
+        branchId: input.branchId,
+        medicineId: med._id,
+      }).session(session);
+
+      const tenantMed = await TenantMedicineSettingModel.findOne({
+        ownerId: user.ownerId,
+        medicineId: med._id,
+      })
+        .session(session)
+        .lean();
+
+      const packSellingPriceMinor =
+        stock?.sellingPriceMinor ||
+        tenantMed?.sellingPriceMinor ||
+        med.defaultSellingPriceMinor ||
+        0;
+      const effectiveStripPriceOverride =
+        stock?.stripSellingPriceMinor ??
+        tenantMed?.stripSellingPriceMinor ??
+        med.defaultStripSellingPriceMinor ??
+        null;
+
+      const resolvedLine = resolveSaleItemUnitsAndPricing({
+        isStripBased: Boolean(med.isStripBased),
+        stripsPerPack: med.stripsPerPack ?? 1,
+        packSellingPriceMinor,
+        stripSellingPriceMinor: effectiveStripPriceOverride,
+        saleUnit: reqItem.saleUnit,
+        saleQuantity: reqItem.saleQuantity,
+        legacyQuantity: reqItem.quantity,
+      });
+
+      const baseQuantity = resolvedLine.baseQuantity;
+      const unitSellingPriceMinor = resolvedLine.unitSellingPriceMinor;
+      const lineGross = resolvedLine.lineGrossMinor;
+      const lineDiscount = reqItem.discountMinor ?? 0;
+
+      if (lineDiscount > lineGross) {
+        throw BadRequestException({
+          message: `Discount for ${med.brandName} exceeds line total`,
+        });
+      }
+
+      // Enforce staff line-level discount authorization unless supervisor approval is provided
+      if (
+        lineDiscount > 0 &&
+        user.role === RoleEnum.STAFF &&
+        !input.discountApprover
+      ) {
+        if (!user.permissions?.canApplyDiscounts) {
+          throw ForbiddenException({
+            message: "You are not authorized to apply discounts",
+          });
+        }
+        const maxAllowed = percentOf(
+          lineGross,
+          user.permissions.maxDiscountBps ?? 0,
+        );
+        if (lineDiscount > maxAllowed) {
+          throw ForbiddenException({
+            message: `Discount for ${med.brandName} exceeds your authorized limit`,
+          });
+        }
+      }
+
+      // FEFO allocation (rejects insufficient or expired stock!) — ALWAYS in integer base units
+      const allocations = await allocateFefoBatches({
+        session,
+        ownerId: user.ownerId,
+        branchId: toObjectId(input.branchId),
+        medicineId: med._id,
+        medicineName: med.brandName,
+        requestedQty: baseQuantity,
+        timezone: settings.timezone,
+      });
+
+      const balanceBefore = stock?.availableQuantity ?? 0;
+      // Weighted Average Cost policy (UD-01) — cost is per base inventory unit
+      const unitCostMinor =
+        stock?.weightedAvgCostMinor ??
+        allocations[0]?.unitCostMinor ??
+        0;
+      const lineCogsMinor = baseQuantity * unitCostMinor;
+      const lineTotalMinor = lineGross - lineDiscount;
+
+      subtotalMinor += lineGross;
+      totalLineDiscountsMinor += lineDiscount;
+      totalCogsMinor += lineCogsMinor;
+
+      if (stock) {
+        stock.lastSoldAt = now;
+        await stock.save({ session });
+      }
+      const updatedStock = await refreshStockSummary({
+        session,
+        ownerId: user.ownerId,
+        branchId: toObjectId(input.branchId),
+        medicineId: med._id,
+        timezone: settings.timezone,
+      });
+
+      if (
+        updatedStock &&
+        updatedStock.availableQuantity <= updatedStock.minStockThreshold
+      ) {
+        lowStockEvents.push({
+          medicineId: med._id,
+          brandName: med.brandName,
+          availableQuantity: updatedStock.availableQuantity,
+          threshold: updatedStock.minStockThreshold,
+          suggestedReorderQty: updatedStock.suggestedReorderQty ?? 0,
+        });
+      }
+
+      preparedItems.push({
+        medicineId: med._id,
+        medicineNameSnapshot: med.brandName,
+        quantity: baseQuantity,
+        saleUnit: resolvedLine.saleUnit,
+        saleQuantity: resolvedLine.saleQuantity,
+        stripsPerPackSnapshot: resolvedLine.stripsPerPackSnapshot,
+        saleUnitPriceMinor: resolvedLine.saleUnitPriceMinor,
+        unitSellingPriceMinor,
+        discountMinor: lineDiscount,
+        lineTotalMinor,
+        unitCostMinor,
+        lineCogsMinor,
+        batchAllocations: allocations,
+        scannedBarcode: reqItem.scannedBarcode,
+        packageUnit: reqItem.packageUnit ?? resolvedLine.saleUnit,
+        conversionFactor:
+          resolvedLine.saleUnit === "pack"
+            ? resolvedLine.stripsPerPackSnapshot
+            : 1,
+        balanceBefore,
+        balanceAfter: Math.max(0, balanceBefore - baseQuantity),
+      });
+    }
+
+    const netAfterLineDiscounts = subtotalMinor - totalLineDiscountsMinor;
+    const invDisc = computeInvoiceDiscount({
+      netAfterLineDiscountsMinor: netAfterLineDiscounts,
+      invoiceDiscountType: input.invoiceDiscountType,
+      invoiceDiscountValue: input.invoiceDiscountValue,
+      invoiceDiscountMinor: input.invoiceDiscountMinor ?? 0,
+    });
+    const invoiceDiscount = invDisc.invoiceDiscountAmountMinor;
+    const totalDiscountMinor = totalLineDiscountsMinor + invoiceDiscount;
+
+    if (totalDiscountMinor > subtotalMinor) {
+      throw BadRequestException({
+        message: "Total discount cannot exceed invoice subtotal",
+      });
+    }
+
+    let discountApprovedBy = null;
+    const discAuth = evaluateDiscountAuthorization({
+      user,
+      totalDiscountMinor,
+      subtotalMinor,
+      defaultMaxDiscountBps: settings.defaultMaxDiscountBps ?? 1000,
+    });
+
+    if (!discAuth.authorized) {
+      if (input.discountApprover?.email && input.discountApprover?.password) {
+        const approver = await UserModel.findOne({
+          email: input.discountApprover.email.toLowerCase().trim(),
+          ownerId: user.ownerId,
+          status: UserStatusEnum.ACTIVE,
+        })
+          .select("+passwordHash")
+          .session(session);
+        const canApprove =
+          approver &&
+          (approver.role === RoleEnum.OWNER ||
+            approver.permissions?.canApproveDiscounts === true);
+        const validPwd =
+          canApprove &&
+          (await compare({
+            plaintext: input.discountApprover.password,
+            hash: approver.passwordHash,
+          }));
+        if (!validPwd) {
+          throw ForbiddenException({
+            message:
+              "Invalid supervisor credentials or supervisor lacks discount approval permission",
+          });
+        }
+        discountApprovedBy = approver._id;
+      } else {
+        throw ForbiddenException({
+          message:
+            "Discount exceeds your authorized limit — supervisor approval required",
+        });
+      }
+    }
+
+    const totalMinor = subtotalMinor - totalDiscountMinor;
+    const settlement = computeSaleSettlement({
+      totalMinor,
+      payments: input.payments,
+      legacyPaymentMethod: input.paymentMethod ?? PaymentMethodEnum.CASH,
+      legacyCashReceivedMinor: input.cashReceivedMinor,
+      hasCustomer: Boolean(customerDoc),
+      customerBalanceMinor: customerDoc?.balanceMinor ?? 0,
+      applyCustomerCredit: Boolean(input.applyCustomerCredit),
+      transferOverpaymentToCredit: Boolean(input.transferOverpaymentToCredit),
+      allowPartialPayment: Boolean(input.allowPartialPayment),
+    });
+    const grossProfitMinor = totalMinor - totalCogsMinor;
+
+    const [sale] = await SalesInvoiceModel.create(
+      [
+        {
+          ownerId: user.ownerId,
+          branchId: input.branchId,
+          shiftId: shift._id,
+          invoiceNumber,
+          customerId: resolvedCustomerId,
+          customerSnapshot,
+          paymentMethod: settlement.paymentSummaryMethod,
+          payments: settlement.recordedPayments,
+          paymentStatus: settlement.paymentStatus,
+          paidMinor: settlement.paidMinor,
+          creditAppliedMinor: settlement.creditAppliedMinor,
+          unpaidMinor: settlement.unpaidMinor,
+          overpaymentCreditMinor: settlement.overpaymentCreditMinor,
+          subtotalMinor,
+          discountMinor: totalDiscountMinor,
+          invoiceDiscountType: invDisc.invoiceDiscountType,
+          invoiceDiscountValue: invDisc.invoiceDiscountValue,
+          invoiceDiscountAmountMinor: invDisc.invoiceDiscountAmountMinor,
+          discountReason: input.discountReason ?? null,
+          discountApprovedBy,
+          totalMinor,
+          cashReceivedMinor: settlement.cashTenderedMinor,
+          changeReturnedMinor: settlement.changeReturnedMinor,
+          totalCogsMinor,
+          grossProfitMinor,
+          status: SaleStatusEnum.COMPLETED,
+          notes: input.notes,
+          idempotencyKey: input.idempotencyKey,
+          cashierId: user._id,
+          soldAt: now,
+        },
+      ],
+      { session },
+    );
+
+    await SalesInvoiceItemModel.create(
+      preparedItems.map((it) => ({
+        ownerId: user.ownerId,
+        branchId: input.branchId,
+        salesInvoiceId: sale._id,
+        medicineId: it.medicineId,
+        medicineNameSnapshot: it.medicineNameSnapshot,
+        quantity: it.quantity,
+        saleUnit: it.saleUnit,
+        saleQuantity: it.saleQuantity,
+        stripsPerPackSnapshot: it.stripsPerPackSnapshot,
+        saleUnitPriceMinor: it.saleUnitPriceMinor,
+        unitSellingPriceMinor: it.unitSellingPriceMinor,
+        discountMinor: it.discountMinor,
+        lineTotalMinor: it.lineTotalMinor,
+        unitCostMinor: it.unitCostMinor,
+        lineCogsMinor: it.lineCogsMinor,
+        batchAllocations: it.batchAllocations,
+        scannedBarcode: it.scannedBarcode,
+        packageUnit: it.packageUnit,
+        conversionFactor: it.conversionFactor,
+        soldAt: now,
+      })),
+      { session, ordered: true },
+    );
+
+    // Record stock movements per batch allocation
+    const movements = [];
+    for (const it of preparedItems) {
+      let running = it.balanceBefore;
+      for (const alloc of it.batchAllocations) {
+        movements.push({
+          ownerId: user.ownerId,
+          branchId: input.branchId,
+          medicineId: it.medicineId,
+          batchId: alloc.batchId,
+          type: StockMovementTypeEnum.SALE_OUT,
+          quantityDelta: -alloc.quantity,
+          unitCostMinor: it.unitCostMinor,
+          totalCostMinor: -(alloc.quantity * it.unitCostMinor),
+          balanceBefore: running,
+          balanceAfter: Math.max(0, running - alloc.quantity),
+          referenceType: "sales_invoice",
+          referenceId: sale._id,
+          reason: `POS Sale ${invoiceNumber}`,
+          performedBy: user._id,
+        });
+        running = Math.max(0, running - alloc.quantity);
+      }
+    }
+    await StockMovementModel.create(movements, { session, ordered: true });
+
+    // Record immutable per-method SalePayment records (Cash, Wallet, Bank Transfer, Visa)
+    if (settlement.recordedPayments.length > 0) {
+      await SalePaymentModel.create(
+        settlement.recordedPayments.map((p, pIdx) => ({
+          ownerId: user.ownerId,
+          branchId: input.branchId,
+          shiftId: shift._id,
+          salesInvoiceId: sale._id,
+          customerId: resolvedCustomerId,
+          kind: "sale",
+          direction: "in",
+          paymentMethod: p.paymentMethod,
+          amountMinor: p.amountMinor,
+          referenceNumber: p.referenceNumber ?? null,
+          recordedBy: user._id,
+          recordedAt: now,
+          idempotencyKey: input.idempotencyKey
+            ? `${input.idempotencyKey}:p${pIdx}`
+            : null,
+        })),
+        { session, ordered: true },
+      );
+    }
+
+    // STRICT CASH DRAWER ISOLATION: Only physical cash enters CashTransactionModel
+    if (settlement.netCashInDrawerMinor > 0) {
+      await CashTransactionModel.create(
+        [
+          {
+            ownerId: user.ownerId,
+            branchId: input.branchId,
+            shiftId: shift._id,
+            type: CashTransactionTypeEnum.SALE,
+            direction: CashDirectionEnum.IN,
+            paymentMethod: PaymentMethodEnum.CASH,
+            amountMinor: settlement.netCashInDrawerMinor,
+            referenceType: "sales_invoice",
+            referenceId: sale._id,
+            description: `Sale ${invoiceNumber} (Cash portion)`,
+            performedBy: user._id,
+          },
+        ],
+        { session },
+      );
+    }
+
+    // Update shift running totals (cash & non-cash tracked separately)
+    const walletMinor = settlement.recordedPayments
+      .filter((p) => p.paymentMethod === PaymentMethodEnum.WALLET)
+      .reduce((s, p) => s + p.amountMinor, 0);
+    const bankMinor = settlement.recordedPayments
+      .filter((p) => p.paymentMethod === PaymentMethodEnum.BANK_TRANSFER)
+      .reduce((s, p) => s + p.amountMinor, 0);
+    const visaMinor = settlement.recordedPayments
+      .filter((p) => p.paymentMethod === PaymentMethodEnum.VISA)
+      .reduce((s, p) => s + p.amountMinor, 0);
+
+    await ShiftModel.updateOne(
+      { _id: shift._id },
+      {
+        $inc: {
+          cashSalesTotalMinor: settlement.netCashInDrawerMinor,
+          walletSalesTotalMinor: walletMinor,
+          bankTransferSalesTotalMinor: bankMinor,
+          visaSalesTotalMinor: visaMinor,
+          salesCount: 1,
+        },
+      },
+      { session },
+    );
+
+    // Update customer balance & write auditable ledger entries atomically
+    if (customerDoc && settlement.ledgerDeltaMinor !== 0) {
+      let runningBal = customerDoc.balanceMinor ?? 0;
+      const ledgerDocs = [];
+      if (settlement.creditAppliedMinor > 0) {
+        const nextBal = runningBal - settlement.creditAppliedMinor;
+        ledgerDocs.push({
+          ownerId: user.ownerId,
+          branchId: input.branchId,
+          customerId: customerDoc._id,
+          entryType: CustomerLedgerTypeEnum.CREDIT_APPLIED,
+          deltaMinor: -settlement.creditAppliedMinor,
+          previousBalanceMinor: runningBal,
+          newBalanceMinor: nextBal,
+          salesInvoiceId: sale._id,
+          description: `Credit applied on invoice ${invoiceNumber}`,
+          performedBy: user._id,
+        });
+        runningBal = nextBal;
+      }
+      if (settlement.unpaidMinor > 0) {
+        const nextBal = runningBal - settlement.unpaidMinor;
+        ledgerDocs.push({
+          ownerId: user.ownerId,
+          branchId: input.branchId,
+          customerId: customerDoc._id,
+          entryType: CustomerLedgerTypeEnum.SALE_CHARGE,
+          deltaMinor: -settlement.unpaidMinor,
+          previousBalanceMinor: runningBal,
+          newBalanceMinor: nextBal,
+          salesInvoiceId: sale._id,
+          description: `Unpaid balance transferred from invoice ${invoiceNumber}`,
+          performedBy: user._id,
+        });
+        runningBal = nextBal;
+      }
+      if (settlement.overpaymentCreditMinor > 0) {
+        const nextBal = runningBal + settlement.overpaymentCreditMinor;
+        ledgerDocs.push({
+          ownerId: user.ownerId,
+          branchId: input.branchId,
+          customerId: customerDoc._id,
+          entryType: CustomerLedgerTypeEnum.OVERPAYMENT_CREDIT,
+          deltaMinor: settlement.overpaymentCreditMinor,
+          previousBalanceMinor: runningBal,
+          newBalanceMinor: nextBal,
+          salesInvoiceId: sale._id,
+          description: `Overpayment stored as credit from invoice ${invoiceNumber}`,
+          performedBy: user._id,
+        });
+        runningBal = nextBal;
+      }
+      if (ledgerDocs.length) {
+        await CustomerLedgerModel.create(ledgerDocs, { session, ordered: true });
+      }
+      customerDoc.balanceMinor = runningBal;
+      customerDoc.lastTransactionAt = now;
+      await customerDoc.save({ session });
+    }
+
+    await logActivity({
+      userId: user._id,
+      ownerId: user.ownerId,
+      branchId: input.branchId,
+      action: ActivityActionEnum.SALE_CREATED,
+      entityType: "sales_invoice",
+      entityId: sale._id,
+      newValues: {
+        invoiceNumber,
+        totalMinor,
+        paymentMethod: settlement.paymentSummaryMethod,
+        paymentStatus: settlement.paymentStatus,
+        paidMinor: settlement.paidMinor,
+        unpaidMinor: settlement.unpaidMinor,
+        creditAppliedMinor: settlement.creditAppliedMinor,
+        itemsCount: preparedItems.length,
+      },
+      ip,
+      session,
+    });
+
+    return sale._id;
+  });
+
+  // Non-blocking deduplicated smart low-stock alerts for Owner
+  for (const ev of lowStockEvents) {
+    await upsertLowStockAlert({
+      ownerId: user.ownerId,
+      branchId: input.branchId,
+      medicineId: ev.medicineId,
+      brandName: ev.brandName,
+      availableQuantity: ev.availableQuantity,
+      threshold: ev.threshold,
+      suggestedReorderQty: ev.suggestedReorderQty ?? 0,
+    });
+  }
+
+  return { sale: await getSale(createdId, user), duplicate: false };
+};
+
+export const listSales = async (query, user) => {
+  const p = parsePagination(query, {
+    sortable: ["soldAt", "totalMinor", "invoiceNumber"],
+    defaultSort: "soldAt:desc",
+  });
+  const filter = { ownerId: user.ownerId };
+  const branchScope = allowedBranchFilter(user, query.branchId);
+  if (branchScope) filter.branchId = branchScope;
+  if (query.shiftId) filter.shiftId = query.shiftId;
+  if (query.cashierId && user.role === RoleEnum.OWNER) {
+    filter.cashierId = query.cashierId;
+  }
+  if (query.status) filter.status = query.status;
+  if (query.from || query.to) {
+    filter.soldAt = {};
+    if (query.from) filter.soldAt.$gte = combineDateTime(query.from);
+    if (query.to) filter.soldAt.$lte = combineDateTime(query.to, "23:59");
+  }
+  if (query.search) {
+    filter.invoiceNumber = new RegExp(escapeRegex(query.search.trim()), "i");
+  }
+
+  const [rows, total] = await Promise.all([
+    SalesInvoiceModel.find(filter)
+      .sort(p.sort)
+      .skip(p.skip)
+      .limit(p.limit)
+      .populate("branchId", "name")
+      .populate("cashierId", "fullName")
+      .lean(),
+    SalesInvoiceModel.countDocuments(filter),
+  ]);
+
+  return {
+    count: rows.length,
+    data: rows.map((r) => serializeSale(r, [], user.role)),
+    meta: buildMeta({ ...p, total }),
+  };
+};
+
+export const getSale = async (id, user) => {
+  const sale = await SalesInvoiceModel.findOne({
+    _id: id,
+    ownerId: user.ownerId,
+  })
+    .populate("branchId", "name address phone receiptHeader receiptFooter")
+    .populate("cashierId", "fullName")
+    .lean();
+  if (!sale) throw NotFoundException({ message: "Sales invoice not found" });
+  await assertBranchAccess(user, sale.branchId._id ?? sale.branchId, {
+    requireActive: false,
+  });
+
+  const [items, returns] = await Promise.all([
+    SalesInvoiceItemModel.find({ salesInvoiceId: sale._id })
+      .populate("medicineId", "barcode brandName")
+      .lean(),
+    SalesReturnModel.find({ salesInvoiceId: sale._id })
+      .sort({ returnedAt: -1 })
+      .populate("processedBy", "fullName")
+      .lean(),
+  ]);
+
+  return {
+    ...serializeSale(sale, items, user.role),
+    returns: returns.map((r) => serializeReturn(r, [], user.role)),
+  };
+};
+
+/**
+ * Verify original Sales Invoice + Customer Phone prior to creating a Customer Sales Return.
+ * Enforces tenant isolation, branch access, customer phone match, and anonymous-return policy.
+ */
+export const verifySalesReturnEligibility = async (
+  { invoiceNumber, customerPhone },
+  user,
+) => {
+  const sale = await SalesInvoiceModel.findOne({
+    ownerId: user.ownerId,
+    invoiceNumber: new RegExp(`^${escapeRegex(invoiceNumber.trim())}$`, "i"),
+  })
+    .populate("branchId", "name")
+    .populate("cashierId", "fullName")
+    .lean();
+
+  if (!sale) {
+    throw NotFoundException({
+      message: "Original sales invoice was not found",
+    });
+  }
+  await assertBranchAccess(user, sale.branchId._id ?? sale.branchId, {
+    requireActive: false,
+  });
+
+  const settings = await getTenantSettings(user.ownerId);
+  const invPhoneNorm = sale.customerSnapshot?.normalizedPhone;
+  if (invPhoneNorm) {
+    const providedNorm = customerPhone ? normalizePhoneNumber(customerPhone) : "";
+    if (!providedNorm || providedNorm !== invPhoneNorm) {
+      throw BadRequestException({
+        message: "Customer phone number does not match the original sales invoice",
+      });
+    }
+  } else if (settings.allowAnonymousReturns === false) {
+    throw ForbiddenException({
+      message:
+        "Returns for anonymous invoices without a linked customer are disabled by pharmacy policy",
+    });
+  }
+
+  const items = await SalesInvoiceItemModel.find({
+    salesInvoiceId: sale._id,
+    ownerId: user.ownerId,
+  })
+    .populate("medicineId", "brandName brandNameAr barcode")
+    .lean();
+
+  return {
+    verified: true,
+    invoice: serializeSale(sale, items, user.role),
+    returnableItems: items.map((it) => ({
+      salesInvoiceItemId: it._id,
+      medicineId: it.medicineId?._id ?? it.medicineId,
+      medicineName: it.medicineNameSnapshot,
+      quantity: it.quantity,
+      returnedQuantity: it.returnedQuantity,
+      remainingReturnable: Math.max(0, it.quantity - it.returnedQuantity),
+      saleUnit: it.saleUnit ?? "pack",
+      saleQuantity: it.saleQuantity ?? it.quantity,
+      stripsPerPackSnapshot: it.stripsPerPackSnapshot ?? 1,
+      unitSellingPriceMinor: it.unitSellingPriceMinor,
+      saleUnitPriceMinor: it.saleUnitPriceMinor ?? it.unitSellingPriceMinor,
+      lineTotalMinor: it.lineTotalMinor,
+    })),
+  };
+};
+
+/**
+ * Phase 4.1: Search historical sales invoices for return by scanned barcode,
+ * medicine name, invoice number, customer, and date range (strictly tenant-isolated).
+ */
+export const searchSalesForReturn = async (query, user) => {
+  const p = parsePagination(query, {
+    sortable: ["soldAt", "totalMinor"],
+    defaultSort: "soldAt:desc",
+    maxLimit: 50,
+  });
+
+  const saleFilter = {
+    ownerId: user.ownerId,
+    status: { $ne: SaleStatusEnum.FULLY_RETURNED },
+  };
+  const branchScope = allowedBranchFilter(user, query.branchId);
+  if (branchScope) saleFilter.branchId = branchScope;
+  if (query.customerId) saleFilter.customerId = toObjectId(query.customerId);
+  if (query.invoiceNumber) {
+    saleFilter.invoiceNumber = new RegExp(
+      escapeRegex(query.invoiceNumber.trim()),
+      "i",
+    );
+  }
+  if (query.from || query.to) {
+    saleFilter.soldAt = {};
+    if (query.from) saleFilter.soldAt.$gte = combineDateTime(query.from);
+    if (query.to) saleFilter.soldAt.$lte = combineDateTime(query.to, "23:59");
+  }
+
+  let matchedMedicineIds = null;
+  const term = (query.barcode || query.q || "").trim();
+  if (term) {
+    const parsed = parseScannedBarcode(term);
+    const candidates = parsed.lookupCandidates.length
+      ? parsed.lookupCandidates
+      : [term];
+    const rx = new RegExp(escapeRegex(term), "i");
+
+    const [altHits, medHits] = await Promise.all([
+      MedicineBarcodeModel.find({
+        barcode: { $in: candidates },
+        isActive: { $ne: false },
+        $or: [{ ownerId: null }, { ownerId: user.ownerId }],
+      })
+        .select("medicineId")
+        .lean(),
+      MedicineModel.find({
+        $and: [
+          {
+            $or: [
+              { scope: "global", ownerId: null },
+              { scope: "tenant", ownerId: user.ownerId },
+            ],
+          },
+          {
+            $or: [
+              { barcode: { $in: candidates } },
+              { brandName: rx },
+              { brandNameAr: rx },
+              { genericName: rx },
+            ],
+          },
+        ],
+      })
+        .select("_id")
+        .limit(30)
+        .lean(),
+    ]);
+
+    const medIdSet = new Set([
+      ...altHits.map((a) => String(a.medicineId)),
+      ...medHits.map((m) => String(m._id)),
+    ]);
+    matchedMedicineIds = [...medIdSet].map((id) => toObjectId(id));
+
+    // Also allow matching by invoice number or item medicineNameSnapshot
+    const itemMatchClauses = [
+      { medicineNameSnapshot: rx },
+      { scannedBarcode: { $in: candidates } },
+    ];
+    if (matchedMedicineIds.length) {
+      itemMatchClauses.push({ medicineId: { $in: matchedMedicineIds } });
+    }
+    const matchingItems = await SalesInvoiceItemModel.find({
+      ownerId: user.ownerId,
+      ...(branchScope ? { branchId: branchScope } : {}),
+      $or: itemMatchClauses,
+    })
+      .select("salesInvoiceId")
+      .sort({ soldAt: -1 })
+      .limit(200)
+      .lean();
+
+    const invoiceIdsFromItems = [
+      ...new Set(matchingItems.map((i) => String(i.salesInvoiceId))),
+    ].map((id) => toObjectId(id));
+
+    saleFilter.$or = [
+      { invoiceNumber: rx },
+      ...(invoiceIdsFromItems.length
+        ? [{ _id: { $in: invoiceIdsFromItems } }]
+        : []),
+    ];
+  }
+
+  const [sales, total] = await Promise.all([
+    SalesInvoiceModel.find(saleFilter)
+      .sort(p.sort)
+      .skip(p.skip)
+      .limit(p.limit)
+      .populate("branchId", "name")
+      .populate("cashierId", "fullName")
+      .lean(),
+    SalesInvoiceModel.countDocuments(saleFilter),
+  ]);
+
+  if (!sales.length) {
+    return { count: 0, data: [], meta: buildMeta({ ...p, total }) };
+  }
+
+  const items = await SalesInvoiceItemModel.find({
+    salesInvoiceId: { $in: sales.map((s) => s._id) },
+    ownerId: user.ownerId,
+  })
+    .populate("medicineId", "brandName brandNameAr barcode")
+    .lean();
+
+  const itemsBySale = new Map();
+  for (const it of items) {
+    const k = String(it.salesInvoiceId);
+    const arr = itemsBySale.get(k) ?? [];
+    arr.push(it);
+    itemsBySale.set(k, arr);
+  }
+
+  const data = sales.map((s) =>
+    serializeSale(s, itemsBySale.get(String(s._id)) ?? [], user.role),
+  );
+
+  return { count: data.length, data, meta: buildMeta({ ...p, total }) };
+};
+
+export const getSalesReturn = async (id, user) => {
+  const ret = await SalesReturnModel.findOne({
+    _id: id,
+    ownerId: user.ownerId,
+  })
+    .populate("salesInvoiceId", "invoiceNumber")
+    .populate("branchId", "name address phone")
+    .populate("processedBy", "fullName")
+    .lean();
+  if (!ret) throw NotFoundException({ message: "Sales return not found" });
+  await assertBranchAccess(user, ret.branchId?._id ?? ret.branchId, {
+    requireActive: false,
+  });
+  const items = await SalesReturnItemModel.find({
+    salesReturnId: ret._id,
+    ownerId: user.ownerId,
+  })
+    .populate("medicineId", "brandName brandNameAr")
+    .lean();
+  return serializeReturn(ret, items, user.role);
+};
+
+/**
+ * Atomic Full/Partial Sales Return supporting Cash, Wallet, Bank Transfer, Visa,
+ * Mixed Refunds, and Customer Account Credit with original payment method verification.
+ */
+export const createReturn = async (input, user, ip) => {
+  if (input.idempotencyKey) {
+    const existing = await SalesReturnModel.findOne({
+      processedBy: user._id,
+      idempotencyKey: input.idempotencyKey,
+    }).lean();
+    if (existing) {
+      const items = await SalesReturnItemModel.find({
+        salesReturnId: existing._id,
+      })
+        .populate("medicineId", "brandName")
+        .lean();
+      return serializeReturn(existing, items, user.role);
+    }
+  }
+
+  const origSale = await SalesInvoiceModel.findOne({
+    _id: input.salesInvoiceId,
+    ownerId: user.ownerId,
+  }).lean();
+  if (!origSale) throw NotFoundException({ message: "Original sales invoice not found" });
+  await assertBranchAccess(user, origSale.branchId, { requireActive: true });
+
+  const settings = await getTenantSettings(user.ownerId);
+
+  // Verify customer phone if supplied or enforce anonymous-return policy
+  const invPhoneNorm = origSale.customerSnapshot?.normalizedPhone;
+  if (invPhoneNorm && input.customerPhone) {
+    if (normalizePhoneNumber(input.customerPhone) !== invPhoneNorm) {
+      throw BadRequestException({
+        message: "Customer phone number does not match the original sales invoice",
+      });
+    }
+  } else if (!invPhoneNorm && settings.allowAnonymousReturns === false) {
+    throw ForbiddenException({
+      message:
+        "Returns for anonymous invoices without a linked customer are disabled by pharmacy policy",
+    });
+  }
+  const seq = await nextSequence(`return_${user.ownerId}`);
+  const returnNumber = `RET-${String(seq).padStart(6, "0")}`;
+
+  const createdReturnId = await runInTransaction(async (session) => {
+    const shift = await ShiftModel.findOne({
+      ownerId: user.ownerId,
+      branchId: origSale.branchId,
+      status: ShiftStatusEnum.OPEN,
+    }).session(session);
+    if (!shift) {
+      throw BadRequestException({
+        message: "An active open shift is required on this branch to process a cash refund",
+      });
+    }
+
+    let totalRefundMinor = 0;
+    let restockedCogsMinor = 0;
+    let lossCogsMinor = 0;
+    const returnItemsPayload = [];
+    const movements = [];
+    const quarantinedInspections = [];
+
+    for (const reqItem of input.items) {
+      const origItem = await SalesInvoiceItemModel.findOne({
+        _id: reqItem.salesInvoiceItemId,
+        salesInvoiceId: origSale._id,
+        ownerId: user.ownerId,
+      }).session(session);
+      if (!origItem) {
+        throw NotFoundException({ message: "Original sale item not found" });
+      }
+      const origStripsSnap = Math.max(1, origItem.stripsPerPackSnapshot ?? 1);
+      const effectiveReturnUnit =
+        reqItem.returnUnit ??
+        (origStripsSnap > 1 ? "strip" : origItem.saleUnit ?? "pack");
+      if (effectiveReturnUnit === "strip" && origStripsSnap <= 1) {
+        throw BadRequestException({
+          message: `${origItem.medicineNameSnapshot} is not strip-based and cannot be returned by strip`,
+        });
+      }
+      const returnUnitQty = reqItem.returnUnitQuantity ?? reqItem.quantity;
+      const returnBaseUnits =
+        reqItem.returnUnit === "pack" && origStripsSnap > 1
+          ? returnUnitQty * origStripsSnap
+          : returnUnitQty;
+
+      const remainingReturnable = origItem.quantity - origItem.returnedQuantity;
+      if (returnBaseUnits > remainingReturnable) {
+        throw BadRequestException({
+          message: `Cannot return ${returnBaseUnits} units of ${origItem.medicineNameSnapshot} (max returnable: ${remainingReturnable})`,
+        });
+      }
+
+      origItem.returnedQuantity += returnBaseUnits;
+      await origItem.save({ session });
+
+      // Proportionally reflect any invoice-level discount
+      const invoiceRatioNum = origSale.totalMinor;
+      const invoiceRatioDen =
+        origSale.subtotalMinor - (origSale.discountMinor - (origSale.subtotalMinor - origSale.totalMinor)) ||
+        origSale.totalMinor;
+      let lineRefund = computeReturnLineRefund({
+        origLineTotalMinor: origItem.lineTotalMinor,
+        origQuantity: origItem.quantity,
+        returnQuantity: returnBaseUnits,
+      });
+      if (invoiceRatioDen > 0 && invoiceRatioNum < invoiceRatioDen) {
+        lineRefund = Number(
+          (BigInt(lineRefund) * BigInt(invoiceRatioNum)) / BigInt(invoiceRatioDen),
+        );
+      }
+
+      totalRefundMinor += lineRefund;
+      const cogsPortion = returnBaseUnits * origItem.unitCostMinor;
+      let restockedBatchId;
+
+      if (reqItem.condition === ReturnConditionEnum.SELLABLE) {
+        restockedCogsMinor += cogsPortion;
+        // Restock into the latest-expiring original batch
+        const targetAlloc =
+          origItem.batchAllocations?.[origItem.batchAllocations.length - 1];
+        if (targetAlloc) {
+          const batch = await StockBatchModel.findOneAndUpdate(
+            { _id: targetAlloc.batchId, ownerId: user.ownerId },
+            {
+              $inc: { remainingQuantity: returnBaseUnits },
+              $set: { status: BatchStatusEnum.ACTIVE },
+            },
+            { new: true, session },
+          );
+          restockedBatchId = batch?._id;
+        }
+
+        const stock = await PharmacyStockModel.findOne({
+          ownerId: user.ownerId,
+          branchId: origSale.branchId,
+          medicineId: origItem.medicineId,
+        }).session(session);
+        const before = stock?.availableQuantity ?? 0;
+
+        if (stock) {
+          stock.weightedAvgCostMinor = computeWeightedAverageCost({
+            existingQty: before,
+            existingAvgCostMinor: stock.weightedAvgCostMinor,
+            incomingQty: returnBaseUnits,
+            incomingTotalCostMinor: cogsPortion,
+          });
+          await stock.save({ session });
+        }
+
+        await refreshStockSummary({
+          session,
+          ownerId: user.ownerId,
+          branchId: origSale.branchId,
+          medicineId: origItem.medicineId,
+          timezone: settings.timezone,
+        });
+
+        movements.push({
+          ownerId: user.ownerId,
+          branchId: origSale.branchId,
+          medicineId: origItem.medicineId,
+          batchId: restockedBatchId,
+          type: StockMovementTypeEnum.RETURN_IN,
+          quantityDelta: returnBaseUnits,
+          unitCostMinor: origItem.unitCostMinor,
+          totalCostMinor: cogsPortion,
+          balanceBefore: before,
+          balanceAfter: before + returnBaseUnits,
+          referenceType: "sales_return",
+          reason: `Return ${returnNumber} (sellable): ${input.reason}`,
+          performedBy: user._id,
+        });
+      } else if (reqItem.condition === ReturnConditionEnum.QUARANTINED) {
+        // Quarantined / Pending Inspection: NEVER enters sellable stock until inspected!
+        const targetAlloc =
+          origItem.batchAllocations?.[origItem.batchAllocations.length - 1];
+        quarantinedInspections.push({
+          ownerId: user.ownerId,
+          branchId: origSale.branchId,
+          medicineId: origItem.medicineId,
+          targetBatchId: targetAlloc?.batchId ?? null,
+          quantity: returnBaseUnits,
+          unitCostMinor: origItem.unitCostMinor,
+          status: "pending",
+        });
+      } else {
+        // Damaged, expired, or opened: do NOT return to sellable inventory
+        lossCogsMinor += cogsPortion;
+        const stock = await PharmacyStockModel.findOne({
+          ownerId: user.ownerId,
+          branchId: origSale.branchId,
+          medicineId: origItem.medicineId,
+        })
+          .session(session)
+          .lean();
+        const curQty = stock?.availableQuantity ?? 0;
+
+        movements.push({
+          ownerId: user.ownerId,
+          branchId: origSale.branchId,
+          medicineId: origItem.medicineId,
+          type: StockMovementTypeEnum.RETURN_DAMAGED_LOSS,
+          quantityDelta: 0,
+          unitCostMinor: origItem.unitCostMinor,
+          totalCostMinor: -cogsPortion,
+          balanceBefore: curQty,
+          balanceAfter: curQty,
+          referenceType: "sales_return",
+          reason: `Return ${returnNumber} (${reqItem.condition}): ${input.reason}`,
+          performedBy: user._id,
+        });
+      }
+
+      returnItemsPayload.push({
+        ownerId: user.ownerId,
+        branchId: origSale.branchId,
+        salesInvoiceItemId: origItem._id,
+        medicineId: origItem.medicineId,
+        quantity: returnBaseUnits,
+        returnUnit: effectiveReturnUnit,
+        returnUnitQuantity: returnUnitQty,
+        condition: reqItem.condition,
+        refundAmountMinor: lineRefund,
+        unitCostMinor: origItem.unitCostMinor,
+        restockedBatchId,
+      });
+    }
+
+    // Resolve refund payment lines (multi-method / customer credit / original method check)
+    const creditRefundMinor = Math.max(
+      0,
+      Math.trunc(input.refundToCustomerCreditMinor ?? 0),
+    );
+    if (creditRefundMinor > 0 && !origSale.customerId) {
+      throw BadRequestException({
+        message: "Cannot refund to customer credit when original invoice has no customer",
+      });
+    }
+    if (creditRefundMinor > totalRefundMinor) {
+      throw BadRequestException({
+        message: "Refund to customer credit cannot exceed total refund amount",
+      });
+    }
+
+    const monetaryRefundDue = totalRefundMinor - creditRefundMinor;
+    let refundPayments = [];
+    if (Array.isArray(input.refundPayments) && input.refundPayments.length > 0) {
+      refundPayments = input.refundPayments.map((p) => ({
+        paymentMethod: p.paymentMethod,
+        amountMinor: Math.trunc(p.amountMinor),
+      }));
+      const sum = refundPayments.reduce((s, p) => s + p.amountMinor, 0);
+      if (sum !== monetaryRefundDue) {
+        throw BadRequestException({
+          message: `Refund payment amounts (${sum}) must equal monetary refund due (${monetaryRefundDue})`,
+        });
+      }
+    } else if (monetaryRefundDue > 0) {
+      const defaultMethod =
+        input.paymentMethod ||
+        (origSale.payments?.[0]?.paymentMethod ?? PaymentMethodEnum.CASH);
+      refundPayments = [
+        { paymentMethod: defaultMethod, amountMinor: monetaryRefundDue },
+      ];
+    }
+
+    // Check if refund method differs from original invoice payment method(s)
+    const origMethods = new Set(
+      origSale.payments?.length
+        ? origSale.payments.map((p) => p.paymentMethod)
+        : [origSale.paymentMethod || PaymentMethodEnum.CASH],
+    );
+    const refundMethodOverridden = refundPayments.some(
+      (p) => !origMethods.has(p.paymentMethod),
+    );
+    if (refundMethodOverridden) {
+      const canOverride =
+        user.role === RoleEnum.OWNER || user.permissions?.canApproveReturns === true;
+      if (!canOverride) {
+        throw ForbiddenException({
+          message:
+            "Refunding via a different payment method than the original sale requires return approval permission",
+        });
+      }
+      if (!input.refundOverrideReason || input.refundOverrideReason.trim().length < 3) {
+        throw BadRequestException({
+          message:
+            "A reason is required when refunding via a different payment method than the original sale",
+        });
+      }
+    }
+
+    const summaryRefundMethod =
+      refundPayments.length > 1
+        ? SalePaymentSummaryEnum.MIXED
+        : refundPayments.length === 1
+          ? refundPayments[0].paymentMethod
+          : SalePaymentSummaryEnum.CREDIT;
+
+    const cashRefundMinor = refundPayments
+      .filter((p) => p.paymentMethod === PaymentMethodEnum.CASH)
+      .reduce((s, p) => s + p.amountMinor, 0);
+
+    const [ret] = await SalesReturnModel.create(
+      [
+        {
+          ownerId: user.ownerId,
+          branchId: origSale.branchId,
+          shiftId: shift._id,
+          salesInvoiceId: origSale._id,
+          customerId: origSale.customerId ?? null,
+          returnNumber,
+          paymentMethod: summaryRefundMethod,
+          refundPayments,
+          customerCreditMinor: creditRefundMinor,
+          refundMethodOverridden,
+          refundOverrideReason: refundMethodOverridden
+            ? input.refundOverrideReason?.trim()
+            : null,
+          approvedBy: refundMethodOverridden ? user._id : null,
+          totalRefundMinor,
+          restockedCogsMinor,
+          lossCogsMinor,
+          reason: input.reason,
+          processedBy: user._id,
+          idempotencyKey: input.idempotencyKey,
+        },
+      ],
+      { session },
+    );
+
+    const createdRetItems = await SalesReturnItemModel.create(
+      returnItemsPayload.map((it) => ({ ...it, salesReturnId: ret._id })),
+      { session, ordered: true },
+    );
+
+    if (quarantinedInspections.length) {
+      await ReturnInspectionModel.create(
+        quarantinedInspections.map((q) => {
+          const matchedItem = createdRetItems.find(
+            (ci) =>
+              String(ci.medicineId) === String(q.medicineId) &&
+              ci.condition === ReturnConditionEnum.QUARANTINED,
+          );
+          return {
+            ...q,
+            salesReturnId: ret._id,
+            salesReturnItemId: matchedItem?._id,
+          };
+        }),
+        { session, ordered: true },
+      );
+    }
+
+    if (movements.length) {
+      await StockMovementModel.create(
+        movements.map((m) => ({ ...m, referenceId: ret._id })),
+        { session, ordered: true },
+      );
+    }
+
+    // Record immutable SalePayment refund entries for Daily Closing aggregation
+    if (refundPayments.length > 0) {
+      await SalePaymentModel.create(
+        refundPayments.map((p, pIdx) => ({
+          ownerId: user.ownerId,
+          branchId: origSale.branchId,
+          shiftId: shift._id,
+          salesInvoiceId: origSale._id,
+          salesReturnId: ret._id,
+          customerId: origSale.customerId ?? null,
+          kind: "refund",
+          direction: "out",
+          paymentMethod: p.paymentMethod,
+          amountMinor: p.amountMinor,
+          recordedBy: user._id,
+          recordedAt: new Date(),
+          idempotencyKey: input.idempotencyKey
+            ? `${input.idempotencyKey}:r${pIdx}`
+            : null,
+        })),
+        { session, ordered: true },
+      );
+    }
+
+    // STRICT CASH DRAWER ISOLATION: Only cash refunds decrease physical drawer cash
+    if (cashRefundMinor > 0) {
+      await CashTransactionModel.create(
+        [
+          {
+            ownerId: user.ownerId,
+            branchId: origSale.branchId,
+            shiftId: shift._id,
+            type: CashTransactionTypeEnum.REFUND,
+            direction: CashDirectionEnum.OUT,
+            paymentMethod: PaymentMethodEnum.CASH,
+            amountMinor: cashRefundMinor,
+            referenceType: "sales_return",
+            referenceId: ret._id,
+            description: `Refund ${returnNumber} for ${origSale.invoiceNumber} (Cash)`,
+            performedBy: user._id,
+          },
+        ],
+        { session },
+      );
+    }
+
+    // Credit customer account balance if refunded to account
+    if (creditRefundMinor > 0 && origSale.customerId) {
+      const custDoc = await CustomerModel.findOne({
+        _id: origSale.customerId,
+        ownerId: user.ownerId,
+      }).session(session);
+      if (custDoc) {
+        const prevBal = custDoc.balanceMinor ?? 0;
+        const nextBal = prevBal + creditRefundMinor;
+        custDoc.balanceMinor = nextBal;
+        custDoc.lastTransactionAt = new Date();
+        await custDoc.save({ session });
+        await CustomerLedgerModel.create(
+          [
+            {
+              ownerId: user.ownerId,
+              branchId: origSale.branchId,
+              customerId: custDoc._id,
+              entryType: CustomerLedgerTypeEnum.SALES_RETURN_CREDIT,
+              deltaMinor: creditRefundMinor,
+              previousBalanceMinor: prevBal,
+              newBalanceMinor: nextBal,
+              salesInvoiceId: origSale._id,
+              salesReturnId: ret._id,
+              description: `Sales return ${returnNumber} credited to account`,
+              performedBy: user._id,
+            },
+          ],
+          { session },
+        );
+      }
+    }
+
+    await ShiftModel.updateOne(
+      { _id: shift._id },
+      { $inc: { cashRefundsTotalMinor: cashRefundMinor, returnsCount: 1 } },
+      { session },
+    );
+
+    // Update original sale status (partially vs fully returned)
+    const allItems = await SalesInvoiceItemModel.find({
+      salesInvoiceId: origSale._id,
+    }).session(session);
+    const allReturned = allItems.every((i) => i.returnedQuantity >= i.quantity);
+    await SalesInvoiceModel.updateOne(
+      { _id: origSale._id },
+      {
+        $set: {
+          status: allReturned
+            ? SaleStatusEnum.FULLY_RETURNED
+            : SaleStatusEnum.PARTIALLY_RETURNED,
+        },
+      },
+      { session },
+    );
+
+    await logActivity({
+      userId: user._id,
+      ownerId: user.ownerId,
+      branchId: origSale.branchId,
+      action: ActivityActionEnum.RETURN_CREATED,
+      entityType: "sales_return",
+      entityId: ret._id,
+      newValues: {
+        returnNumber,
+        salesInvoiceId: origSale._id,
+        totalRefundMinor,
+        paymentMethod: summaryRefundMethod,
+        customerCreditMinor: creditRefundMinor,
+        refundMethodOverridden,
+      },
+      reason: input.reason,
+      ip,
+      session,
+    });
+
+    return ret._id;
+  });
+
+  const saved = await SalesReturnModel.findById(createdReturnId)
+    .populate("branchId", "name")
+    .populate("salesInvoiceId", "invoiceNumber")
+    .populate("processedBy", "fullName")
+    .lean();
+  const items = await SalesReturnItemModel.find({
+    salesReturnId: createdReturnId,
+  })
+    .populate("medicineId", "brandName")
+    .lean();
+  return serializeReturn(saved, items, user.role);
+};
+
+export const listReturns = async (query, user) => {
+  const p = parsePagination(query, {
+    sortable: ["returnedAt", "totalRefundMinor"],
+    defaultSort: "returnedAt:desc",
+  });
+  const filter = { ownerId: user.ownerId };
+  const branchScope = allowedBranchFilter(user, query.branchId);
+  if (branchScope) filter.branchId = branchScope;
+  if (query.salesInvoiceId) filter.salesInvoiceId = query.salesInvoiceId;
+  if (query.from || query.to) {
+    filter.returnedAt = {};
+    if (query.from) filter.returnedAt.$gte = combineDateTime(query.from);
+    if (query.to) filter.returnedAt.$lte = combineDateTime(query.to, "23:59");
+  }
+
+  const [rows, total] = await Promise.all([
+    SalesReturnModel.find(filter)
+      .sort(p.sort)
+      .skip(p.skip)
+      .limit(p.limit)
+      .populate("branchId", "name")
+      .populate("salesInvoiceId", "invoiceNumber")
+      .populate("processedBy", "fullName")
+      .lean(),
+    SalesReturnModel.countDocuments(filter),
+  ]);
+
+  return {
+    count: rows.length,
+    data: rows.map((r) => serializeReturn(r, [], user.role)),
+    meta: buildMeta({ ...p, total }),
+  };
+};
+
+export const listReturnInspections = async (query, user) => {
+  const filter = { ownerId: user.ownerId };
+  const branchScope = allowedBranchFilter(user, query.branchId);
+  if (branchScope) filter.branchId = branchScope;
+  filter.status = query.status || "pending";
+
+  const rows = await ReturnInspectionModel.find(filter)
+    .sort({ createdAt: -1 })
+    .limit(100)
+    .populate("branchId", "name")
+    .populate("medicineId", "brandName brandNameAr barcode")
+    .populate("salesReturnId", "returnNumber returnedAt")
+    .populate("inspectedBy", "fullName")
+    .lean();
+  return rows;
+};
+
+/**
+ * Resolves a quarantined customer return item atomically:
+ * - `restocked_sellable`: returns quantity to original batch & refreshes stock summary
+ * - `damaged` | `expired` | `opened`: writes off as non-sellable loss without inflating stock
+ */
+export const resolveReturnInspection = async (id, { outcome, notes }, user, ip) => {
+  const existing = await ReturnInspectionModel.findOne({
+    _id: id,
+    ownerId: user.ownerId,
+  }).lean();
+  if (!existing) throw NotFoundException({ message: "Return inspection record not found" });
+  await assertBranchAccess(user, existing.branchId, { requireActive: true });
+
+  const settings = await getTenantSettings(user.ownerId);
+
+  const resolved = await runInTransaction(async (session) => {
+    const claimed = await ReturnInspectionModel.findOneAndUpdate(
+      { _id: id, ownerId: user.ownerId, status: "pending" },
+      {
+        $set: {
+          status: outcome,
+          inspectionNotes: notes,
+          inspectedBy: user._id,
+          inspectedAt: new Date(),
+        },
+      },
+      { new: true, session },
+    );
+    if (!claimed) {
+      throw BadRequestException({
+        message: "This quarantined return item has already been inspected",
+      });
+    }
+
+    const stock = await PharmacyStockModel.findOne({
+      ownerId: user.ownerId,
+      branchId: claimed.branchId,
+      medicineId: claimed.medicineId,
+    }).session(session);
+    const before = stock?.availableQuantity ?? 0;
+    const cogsPortion = claimed.quantity * claimed.unitCostMinor;
+
+    if (outcome === "restocked_sellable") {
+      if (claimed.targetBatchId) {
+        await StockBatchModel.findOneAndUpdate(
+          { _id: claimed.targetBatchId, ownerId: user.ownerId },
+          {
+            $inc: { remainingQuantity: claimed.quantity },
+            $set: { status: BatchStatusEnum.ACTIVE },
+          },
+          { session },
+        );
+      }
+      if (stock) {
+        stock.weightedAvgCostMinor = computeWeightedAverageCost({
+          existingQty: before,
+          existingAvgCostMinor: stock.weightedAvgCostMinor,
+          incomingQty: claimed.quantity,
+          incomingTotalCostMinor: cogsPortion,
+        });
+        await stock.save({ session });
+      }
+      await refreshStockSummary({
+        session,
+        ownerId: user.ownerId,
+        branchId: claimed.branchId,
+        medicineId: claimed.medicineId,
+        timezone: settings.timezone,
+      });
+
+      await StockMovementModel.create(
+        [
+          {
+            ownerId: user.ownerId,
+            branchId: claimed.branchId,
+            medicineId: claimed.medicineId,
+            batchId: claimed.targetBatchId,
+            type: StockMovementTypeEnum.RETURN_IN,
+            quantityDelta: claimed.quantity,
+            unitCostMinor: claimed.unitCostMinor,
+            totalCostMinor: cogsPortion,
+            balanceBefore: before,
+            balanceAfter: before + claimed.quantity,
+            referenceType: "return_inspection",
+            referenceId: claimed._id,
+            reason: `Quarantine inspection passed (sellable)${notes ? `: ${notes}` : ""}`,
+            performedBy: user._id,
+          },
+        ],
+        { session },
+      );
+    } else {
+      await StockMovementModel.create(
+        [
+          {
+            ownerId: user.ownerId,
+            branchId: claimed.branchId,
+            medicineId: claimed.medicineId,
+            type: StockMovementTypeEnum.RETURN_DAMAGED_LOSS,
+            quantityDelta: 0,
+            unitCostMinor: claimed.unitCostMinor,
+            totalCostMinor: -cogsPortion,
+            balanceBefore: before,
+            balanceAfter: before,
+            referenceType: "return_inspection",
+            referenceId: claimed._id,
+            reason: `Quarantine inspection rejected (${outcome})${notes ? `: ${notes}` : ""}`,
+            performedBy: user._id,
+          },
+        ],
+        { session },
+      );
+    }
+
+    await logActivity({
+      userId: user._id,
+      ownerId: user.ownerId,
+      branchId: claimed.branchId,
+      action: ActivityActionEnum.RETURN_INSPECTED,
+      entityType: "return_inspection",
+      entityId: claimed._id,
+      oldValues: { status: "pending" },
+      newValues: { status: outcome, quantity: claimed.quantity },
+      reason: notes,
+      ip,
+      session,
+    });
+
+    return claimed.toObject();
+  });
+
+  return resolved;
+};

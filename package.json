@@ -1,0 +1,45 @@
+{
+  "name": "bn-new-life-pharmacy",
+  "version": "1.0.0",
+  "description": "Newlife Pharmacy - Multi-Tenant Cloud Pharmacy Management System API",
+  "main": "./src/main.js",
+  "type": "module",
+  "scripts": {
+    "start:dev": "cross-env NODE_ENV=development node --watch-path=./src ./src/main.js",
+    "start:prod": "cross-env NODE_ENV=production pm2 start ./src/main.js -i 0",
+    "seed:superadmin": "cross-env NODE_ENV=development node ./src/DB/seed/seed.superadmin.js",
+    "seed:superadmin:prod": "cross-env NODE_ENV=production node ./src/DB/seed/seed.superadmin.js",
+    "seed:demo": "cross-env NODE_ENV=development node ./src/DB/seed/seed.demo.js",
+    "import:catalog": "node ./src/DB/seed/import.medicineCatalog.js",
+    "migrate:customer-codes": "node ./src/DB/seed/migrate-customer-codes.js",
+    "migrate:packaging": "node ./src/DB/seed/migrate-medicine-packaging.js",
+    "test": "cross-env NODE_ENV=test node --test --test-concurrency=1 --test-timeout=120000 \"tests/*.test.js\""
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "ISC",
+  "dependencies": {
+    "@google/genai": "^3.6.1",
+    "bcrypt": "^6.0.0",
+    "bidi-js": "^1.0.3",
+    "cors": "^2.8.5",
+    "cross-env": "^7.0.3",
+    "dotenv": "^16.4.5",
+    "exceljs": "^4.4.0",
+    "express": "^5.1.0",
+    "express-rate-limit": "^7.5.0",
+    "file-type": "^19.6.0",
+    "helmet": "^8.0.0",
+    "luxon": "^3.5.0",
+    "mongoose": "^8.9.0",
+    "morgan": "^1.10.0",
+    "multer": "^2.5.0",
+    "nodemailer": "^6.9.16",
+    "pdfkit": "^0.15.2",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "supertest": "^7.0.0"
+  }
+}

@@ -1,0 +1,121 @@
+import { Router } from "express";
+import { RoleEnum } from "../../common/enum/index.js";
+import { successResponse } from "../../common/utils/index.js";
+import {
+  authenticationMiddleware as authentication,
+  authorizationMiddleware as authorization,
+  subscriptionGuardMiddleware as subscriptionGuard,
+  validationMiddleware as validation,
+} from "../../middleware/index.js";
+import { idSchema } from "../../schema/common/common.schema.js";
+import {
+  cashMovementSchema,
+  currentShiftSchema,
+  handoverShiftSchema,
+  listHandoversSchema,
+  listShiftsSchema,
+  openShiftSchema,
+} from "../../schema/shift/shift.schema.js";
+import {
+  getCurrentShift,
+  getShiftDetail,
+  listHandovers,
+  listShifts,
+  openShift,
+  recordCashMovement,
+  submitBlindHandover,
+} from "./shift.service.js";
+
+const router = Router();
+router.use(authentication(), authorization(RoleEnum.OWNER, RoleEnum.STAFF));
+
+router.get("/current", validation(currentShiftSchema), async (req, res) =>
+  successResponse({
+    res,
+    data: await getCurrentShift(req.validated.query, req.user),
+  }),
+);
+
+router.post(
+  "/open",
+  subscriptionGuard({ write: true }),
+  validation(openShiftSchema),
+  async (req, res) =>
+    successResponse({
+      res,
+      status: 201,
+      message: "Shift opened",
+      data: await openShift(req.validated.body, req.user, req.ip),
+    }),
+);
+
+// OWNER ONLY: Cash Handover Discrepancies & Full Shift History (BR-12)
+router.get(
+  "/handovers",
+  authorization(RoleEnum.OWNER),
+  validation(listHandoversSchema),
+  async (req, res) =>
+    successResponse({
+      res,
+      data: await listHandovers(req.validated.query, req.user),
+    }),
+);
+
+router.get(
+  "/",
+  authorization(RoleEnum.OWNER),
+  validation(listShiftsSchema),
+  async (req, res) =>
+    successResponse({
+      res,
+      data: await listShifts(req.validated.query, req.user),
+    }),
+);
+
+router.get(
+  "/:id",
+  authorization(RoleEnum.OWNER),
+  validation(idSchema),
+  async (req, res) =>
+    successResponse({
+      res,
+      data: await getShiftDetail(req.validated.params.id, req.user),
+    }),
+);
+
+router.post(
+  "/:id/cash-movements",
+  subscriptionGuard({ write: true }),
+  validation(cashMovementSchema),
+  async (req, res) =>
+    successResponse({
+      res,
+      status: 201,
+      message: "Cash movement recorded",
+      data: await recordCashMovement(
+        req.validated.params.id,
+        req.validated.body,
+        req.user,
+        req.ip,
+      ),
+    }),
+);
+
+router.post(
+  "/:id/handover",
+  subscriptionGuard({ write: true }),
+  validation(handoverShiftSchema),
+  async (req, res) =>
+    successResponse({
+      res,
+      message: "Cash handover submitted",
+      data: await submitBlindHandover(
+        req.validated.params.id,
+        req.validated.body,
+        req.user,
+        req.ip,
+      ),
+    }),
+);
+
+export default router;

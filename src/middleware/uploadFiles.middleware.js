@@ -1,0 +1,119 @@
+import multer from "multer";
+import { randomUUID } from "node:crypto";
+import { mkdir, writeFile, unlink } from "node:fs/promises";
+import { resolve, join } from "node:path";
+import { fileTypeFromBuffer } from "file-type";
+import { MAX_UPLOAD_MB, UPLOAD_DIR } from "../config.js";
+import { BadRequestException } from "../common/exceptions/index.js";
+import { sha256Buffer } from "../common/security/index.js";
+import { FileModel } from "../DB/models/index.js";
+
+export const ALLOWED_IMAGE_MIMES = ["image/jpeg", "image/png", "image/webp"];
+export const ALLOWED_DOC_MIMES = [
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "application/pdf",
+];
+
+const createUploader = (maxMb = MAX_UPLOAD_MB) =>
+  multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: maxMb * 1024 * 1024, files: 1, fields: 60 },
+  });
+
+/**
+ * Validates uploaded files using magic bytes (never trusts client MIME header).
+ * Attaches sanitized `req.uploadedFile`.
+ */
+export const fileUploadMiddleware =
+  ({
+    fieldName = "file",
+    allowedMimes = ALLOWED_DOC_MIMES,
+    required = false,
+    maxMb = MAX_UPLOAD_MB,
+  } = {}) =>
+  (req, res, next) => {
+    if (!req.is("multipart/form-data")) {
+      if (required) {
+        return next(BadRequestException({ message: "File upload is required" }));
+      }
+      return next();
+    }
+    createUploader(maxMb).single(fieldName)(req, res, async (err) => {
+      try {
+        if (err) {
+          const message =
+            err.code === "LIMIT_FILE_SIZE"
+              ? `File must be at most ${maxMb}MB`
+              : err.message;
+          throw BadRequestException({ message });
+        }
+        if (!req.file) {
+          if (required) {
+            throw BadRequestException({ message: "File upload is required" });
+          }
+          return next();
+        }
+        const detected = await fileTypeFromBuffer(req.file.buffer);
+        if (!detected || !allowedMimes.includes(detected.mime)) {
+          throw BadRequestException({
+            message: "Unsupported file format. Allowed: JPEG, PNG, WEBP, PDF",
+          });
+        }
+        req.uploadedFile = {
+          buffer: req.file.buffer,
+          mimeType: detected.mime,
+          ext: detected.ext,
+          size: req.file.size,
+          originalName: String(req.file.originalname ?? "").slice(0, 180),
+          checksumSha256: sha256Buffer(req.file.buffer),
+        };
+        next();
+      } catch (error) {
+        next(error);
+      }
+    });
+  };
+
+export const savePrivateFile = async ({
+  file,
+  category,
+  subDir,
+  ownerId = null,
+  uploadedBy,
+  session,
+}) => {
+  const safeSubDir = subDir.replace(/[^a-zA-Z0-9_-]/g, "");
+  const dir = resolve(UPLOAD_DIR, safeSubDir);
+  await mkdir(dir, { recursive: true });
+  const storedName = `${randomUUID()}.${file.ext}`;
+  const fullPath = join(dir, storedName);
+  await writeFile(fullPath, file.buffer, { mode: 0o640 });
+
+  try {
+    const [doc] = await FileModel.create(
+      [
+        {
+          ownerId,
+          category,
+          storedName,
+          subDir: safeSubDir,
+          originalName: file.originalName,
+          mimeType: file.mimeType,
+          size: file.size,
+          checksumSha256: file.checksumSha256,
+          uploadedBy,
+        },
+      ],
+      session ? { session } : {},
+    );
+    return doc.toObject();
+  } catch (e) {
+    await unlink(fullPath).catch(() => {});
+    throw e;
+  }
+};
+
+export const resolvePrivateFilePath = (fileDoc) =>
+  resolve(UPLOAD_DIR, fileDoc.subDir, fileDoc.storedName);

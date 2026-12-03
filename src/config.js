@@ -1,0 +1,120 @@
+import { config } from "dotenv";
+import { resolve } from "node:path";
+
+export const NODE_ENV = process.env.NODE_ENV ?? "development";
+config({ path: resolve(`.env.${NODE_ENV}`) });
+
+const int = (value, fallback) => {
+  const n = parseInt(value ?? "", 10);
+  return Number.isNaN(n) ? fallback : n;
+};
+const bool = (value, fallback) =>
+  value === undefined || value === "" ? fallback : value === "true";
+
+// Application
+export const PORT = int(process.env.PORT, 3000);
+export const APP_NAME = process.env.APP_NAME ?? "Newlife Pharmacy";
+export const CORS_ORIGINS = (
+  process.env.CORS_ORIGINS ?? "http://localhost:5173,http://localhost:3001"
+)
+  .split(",")
+  .map((o) => o.trim())
+  .filter(Boolean);
+
+// Database
+export const DB_URI =
+  process.env.DB_URI ??
+  (NODE_ENV === "test"
+    ? "mongodb://127.0.0.1:27017/newlife_pharmacy_test?replicaSet=rs0"
+    : "mongodb://127.0.0.1:27017/newlife_pharmacy?replicaSet=rs0");
+
+// Security Secrets
+export const SESSION_SECRET =
+  process.env.SESSION_SECRET ??
+  (NODE_ENV === "test" ? "test-session-secret-newlife-pharmacy-only" : undefined);
+
+// Session / OTP / Login Protection
+export const SESSION_TTL_MINUTES = int(process.env.SESSION_TTL_MINUTES, 480);
+export const SESSION_IDLE_TIMEOUT_MINUTES = int(
+  process.env.SESSION_IDLE_TIMEOUT_MINUTES,
+  0,
+);
+export const OTP_EXPIRES_IN = int(process.env.OTP_EXPIRES_IN, 300);
+export const OTP_MAX_ATTEMPTS = int(process.env.OTP_MAX_ATTEMPTS, 5);
+export const OTP_MAX_RESENDS = int(process.env.OTP_MAX_RESENDS, 3);
+export const OTP_RESEND_COOLDOWN = int(process.env.OTP_RESEND_COOLDOWN, 60);
+export const MAX_LOGIN_ATTEMPTS = int(process.env.MAX_LOGIN_ATTEMPTS, 5);
+export const LOGIN_LOCK_MINUTES = int(process.env.LOGIN_LOCK_MINUTES, 15);
+export const DEFAULT_MFA_ENABLED = bool(process.env.DEFAULT_MFA_ENABLED, false);
+
+// Mail
+export const SMTP_HOST = process.env.SMTP_HOST;
+export const SMTP_PORT = int(process.env.SMTP_PORT, 587);
+export const SMTP_SECURE = bool(process.env.SMTP_SECURE, false);
+export const SMTP_USER = process.env.SMTP_USER;
+export const SMTP_PASSWORD = process.env.SMTP_PASSWORD;
+export const MAIL_FROM =
+  process.env.MAIL_FROM ?? `${APP_NAME} <no-reply@localhost>`;
+
+// Business Defaults
+export const BUSINESS_TIMEZONE =
+  process.env.BUSINESS_TIMEZONE ?? "Africa/Cairo";
+export const WEEK_START_DAY = int(process.env.WEEK_START_DAY, 6);
+export const BUSINESS_NAME = process.env.BUSINESS_NAME ?? APP_NAME;
+export const BUSINESS_LOGO_PATH = process.env.BUSINESS_LOGO_PATH;
+export const CURRENCY = process.env.CURRENCY ?? "EGP";
+export const DEFAULT_LANGUAGE = process.env.DEFAULT_LANGUAGE ?? "ar";
+export const DEFAULT_THEME = process.env.DEFAULT_THEME ?? "system";
+export const SUBSCRIPTION_GRACE_DAYS = int(
+  process.env.SUBSCRIPTION_GRACE_DAYS,
+  7,
+);
+
+// Uploads
+export const UPLOAD_DIR =
+  process.env.UPLOAD_DIR ?? (NODE_ENV === "test" ? "./storage-test" : "./storage");
+export const MAX_UPLOAD_MB = int(
+  process.env.MAX_UPLOAD_MB ?? process.env.MAX_RECEIPT_MB,
+  10,
+);
+export const RATE_LIMIT_ENABLED = bool(
+  process.env.RATE_LIMIT_ENABLED,
+  NODE_ENV !== "test",
+);
+
+// AI OCR Provider
+export const OCR_PROVIDER = process.env.OCR_PROVIDER ?? "gemini";
+export const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
+export const GEMINI_MODEL = process.env.GEMINI_MODEL ?? "gemini-3.8-flash";
+
+// WhatsApp Business API
+export const WHATSAPP_PROVIDER = process.env.WHATSAPP_PROVIDER ?? "meta";
+export const WHATSAPP_API_TOKEN = process.env.WHATSAPP_API_TOKEN;
+export const WHATSAPP_PHONE_NUMBER_ID = process.env.WHATSAPP_PHONE_NUMBER_ID;
+export const WHATSAPP_API_VERSION = process.env.WHATSAPP_API_VERSION ?? "v21.0";
+
+// Background Scheduler
+export const SCHEDULER_ENABLED = bool(
+  process.env.SCHEDULER_ENABLED,
+  NODE_ENV !== "test",
+);
+
+// Seed (Super Admin)
+export const SUPER_ADMIN_NAME =
+  process.env.SUPER_ADMIN_NAME ?? process.env.ADMIN_NAME ?? "Platform Super Admin";
+export const SUPER_ADMIN_EMAIL =
+  process.env.SUPER_ADMIN_EMAIL ?? process.env.ADMIN_EMAIL;
+export const SUPER_ADMIN_PASSWORD =
+  process.env.SUPER_ADMIN_PASSWORD ?? process.env.ADMIN_PASSWORD;
+
+/** Fails fast at start-up when required secrets are missing. */
+export const assertConfig = () => {
+  if (!SESSION_SECRET) {
+    throw new Error("Missing required environment variable: SESSION_SECRET");
+  }
+  if (NODE_ENV === "production" && SESSION_SECRET.length < 32) {
+    throw new Error(
+      "SESSION_SECRET must be at least 32 characters in production",
+    );
+  }
+};

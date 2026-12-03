@@ -1,0 +1,229 @@
+import { Router } from "express";
+import { RoleEnum } from "../../common/enum/index.js";
+import { successResponse } from "../../common/utils/index.js";
+import {
+  authenticationMiddleware as authentication,
+  authorizationMiddleware as authorization,
+  requirePermission,
+  subscriptionGuardMiddleware as subscriptionGuard,
+  validationMiddleware as validation,
+} from "../../middleware/index.js";
+import {
+  availabilitySchema,
+  createAdjustmentSchema,
+  deadStockSchema,
+  expiryAlertSchema,
+  listBatchesSchema,
+  listInventorySchema,
+  listMovementsSchema,
+  resetInventorySchema,
+} from "../../schema/inventory/inventory.schema.js";
+import {
+  createTransferSchema,
+  listTransfersSchema,
+  rejectTransferSchema,
+  transferIdParamSchema,
+  updateStockThresholdSchema,
+} from "../../schema/inventory/transfer.schema.js";
+import {
+  createStockAdjustment,
+  getDeadStockReport,
+  getExpiryAlerts,
+  getLowStockAlerts,
+  listBatches,
+  listInventory,
+  listMovements,
+  resetInventory,
+  searchCrossBranchAvailability,
+  updateStockThreshold,
+} from "./inventory.service.js";
+import {
+  approveTransfer,
+  completeTransfer,
+  listTransfers,
+  rejectTransfer,
+  requestTransfer,
+} from "./transfer.service.js";
+
+const router = Router();
+router.use(authentication(), authorization(RoleEnum.OWNER, RoleEnum.STAFF));
+
+router.get("/", validation(listInventorySchema), async (req, res) =>
+  successResponse({
+    res,
+    data: await listInventory(req.validated.query, req.user),
+  }),
+);
+
+router.get(
+  "/availability",
+  validation(availabilitySchema),
+  async (req, res) =>
+    successResponse({
+      res,
+      data: await searchCrossBranchAvailability(req.validated.query, req.user),
+    }),
+);
+
+router.get("/batches", validation(listBatchesSchema), async (req, res) =>
+  successResponse({
+    res,
+    data: await listBatches(req.validated.query, req.user),
+  }),
+);
+
+router.get(
+  "/movements",
+  authorization(RoleEnum.OWNER),
+  validation(listMovementsSchema),
+  async (req, res) =>
+    successResponse({
+      res,
+      data: await listMovements(req.validated.query, req.user),
+    }),
+);
+
+router.post(
+  "/adjustments",
+  subscriptionGuard({ write: true }),
+  requirePermission("canPerformStockAdjustments"),
+  validation(createAdjustmentSchema),
+  async (req, res) =>
+    successResponse({
+      res,
+      status: 201,
+      message: "Stock adjustment recorded",
+      data: await createStockAdjustment(req.validated.body, req.user, req.ip),
+    }),
+);
+
+// Owner-only double-confirmed + password-verified Stock Reset (BR-07)
+router.post(
+  "/reset",
+  authorization(RoleEnum.OWNER),
+  subscriptionGuard({ write: true }),
+  validation(resetInventorySchema),
+  async (req, res) =>
+    successResponse({
+      res,
+      message: "Inventory reset completed and audited",
+      data: await resetInventory(req.validated.body, req.user, req.ip),
+    }),
+);
+
+router.get(
+  "/alerts/low-stock",
+  authorization(RoleEnum.OWNER),
+  async (req, res) =>
+    successResponse({
+      res,
+      data: await getLowStockAlerts(req.query, req.user),
+    }),
+);
+
+router.get(
+  "/alerts/expiry",
+  authorization(RoleEnum.OWNER),
+  validation(expiryAlertSchema),
+  async (req, res) =>
+    successResponse({
+      res,
+      data: await getExpiryAlerts(req.validated.query, req.user),
+    }),
+);
+
+router.get(
+  "/alerts/dead-stock",
+  authorization(RoleEnum.OWNER),
+  validation(deadStockSchema),
+  async (req, res) =>
+    successResponse({
+      res,
+      data: await getDeadStockReport(req.validated.query, req.user),
+    }),
+);
+
+// Controlled Branch Stock Transfers
+router.get(
+  "/transfers",
+  validation(listTransfersSchema),
+  async (req, res) =>
+    successResponse({
+      res,
+      data: await listTransfers(req.validated.query, req.user),
+    }),
+);
+
+router.post(
+  "/transfers",
+  subscriptionGuard({ write: true }),
+  validation(createTransferSchema),
+  async (req, res) =>
+    successResponse({
+      res,
+      status: 201,
+      message: "Branch stock transfer requested",
+      data: await requestTransfer(req.validated.body, req.user, req.ip),
+    }),
+);
+
+router.post(
+  "/transfers/:id/approve",
+  subscriptionGuard({ write: true }),
+  validation(transferIdParamSchema),
+  async (req, res) =>
+    successResponse({
+      res,
+      message: "Stock transfer approved",
+      data: await approveTransfer(req.validated.params.id, req.user, req.ip),
+    }),
+);
+
+router.post(
+  "/transfers/:id/complete",
+  subscriptionGuard({ write: true }),
+  validation(transferIdParamSchema),
+  async (req, res) =>
+    successResponse({
+      res,
+      message: "Stock transfer completed and branch inventories updated",
+      data: await completeTransfer(req.validated.params.id, req.user, req.ip),
+    }),
+);
+
+router.post(
+  "/transfers/:id/reject",
+  subscriptionGuard({ write: true }),
+  validation(rejectTransferSchema),
+  async (req, res) =>
+    successResponse({
+      res,
+      message: "Stock transfer rejected",
+      data: await rejectTransfer(
+        req.validated.params.id,
+        req.validated.body,
+        req.user,
+        req.ip,
+      ),
+    }),
+);
+
+router.patch(
+  "/:id/threshold",
+  subscriptionGuard({ write: true }),
+  requirePermission("canPerformStockAdjustments"),
+  validation(updateStockThresholdSchema),
+  async (req, res) =>
+    successResponse({
+      res,
+      message: "Stock threshold updated",
+      data: await updateStockThreshold(
+        req.validated.params.id,
+        req.validated.body,
+        req.user,
+        req.ip,
+      ),
+    }),
+);
+
+export default router;
