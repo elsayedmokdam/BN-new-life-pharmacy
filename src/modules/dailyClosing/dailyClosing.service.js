@@ -35,10 +35,13 @@ import {
 import { getTenantSettings } from "../settings/settings.service.js";
 import { computeDailyClosingSummary } from "./dailyClosing.calc.js";
 
-const resolveDayWindow = (dateStr, timezone = BUSINESS_TIMEZONE) => {
+export const resolveDayWindow = (dateStr, timezone = BUSINESS_TIMEZONE) => {
   const dt = dateStr
-    ? DateTime.fromISO(dateStr, { zone: timezone })
+    ? DateTime.fromISO(String(dateStr).trim(), { zone: timezone })
     : DateTime.now().setZone(timezone);
+  if (!dt.isValid) {
+    throw BadRequestException({ message: "Invalid closing date" });
+  }
   const start = dt.startOf("day").toJSDate();
   const end = dt.endOf("day").toJSDate();
   return {
@@ -48,21 +51,66 @@ const resolveDayWindow = (dateStr, timezone = BUSINESS_TIMEZONE) => {
   };
 };
 
+export const serializeDailyClosingRecord = (doc) => {
+  if (!doc) return null;
+  const plain = typeof doc.toObject === "function" ? doc.toObject() : doc;
+  const dateVal = plain.businessDate ?? plain.closingDate ?? null;
+  return {
+    ...plain,
+    businessDate: dateVal,
+    closingDate: dateVal,
+  };
+};
+
+export const serializeDailyClosingPreview = ({
+  branch,
+  businessDate,
+  start,
+  end,
+  existingClosed,
+  summary,
+}) => {
+  const serializedClosed = serializeDailyClosingRecord(existingClosed);
+  return {
+    ...summary,
+    branchId: String(branch._id),
+    branchName: branch.name,
+    closingDate: businessDate,
+    businessDate,
+    periodStart: start instanceof Date ? start.toISOString() : start,
+    periodEnd: end instanceof Date ? end.toISOString() : end,
+    alreadyClosed: Boolean(serializedClosed),
+    existingClosingId: serializedClosed ? String(serializedClosed._id) : null,
+    // Backward-compatible nested keys
+    branch: { _id: branch._id, name: branch.name },
+    existingClosed: serializedClosed,
+    summary,
+  };
+};
+
 export const buildDailyClosingData = async (
-  { branchId, date, openingCashMinor, actualCashMinor = 0 },
+  {
+    branchId,
+    closingDate,
+    date,
+    businessDate: rawBusinessDate,
+    openingCashMinor,
+    actualCashMinor = 0,
+  },
   user,
 ) => {
   const branch = await assertBranchAccess(user, branchId, {
     requireActive: false,
   });
   const settings = await getTenantSettings(user.ownerId);
+  const requestedDate = closingDate ?? date ?? rawBusinessDate;
   const { businessDate, start, end } = resolveDayWindow(
-    date,
+    requestedDate,
     settings.timezone || BUSINESS_TIMEZONE,
   );
   const branchOid = toObjectId(branchId);
 
-  const [payments, invoices, cashTxs, firstShift, existingClosed] =
+  const [payments, invoices, cashTxs, firstShift, spanningShift, existingClosed] =
     await Promise.all([
       SalePaymentModel.find({
         ownerId: user.ownerId,
@@ -100,6 +148,15 @@ export const buildDailyClosingData = async (
         openedAt: { $gte: start, $lte: end },
       })
         .sort({ openedAt: 1 })
+        .select("openingCashMinor")
+        .lean(),
+      ShiftModel.findOne({
+        ownerId: user.ownerId,
+        branchId: branchOid,
+        openedAt: { $lt: start },
+        $or: [{ status: "open" }, { closedAt: { $gte: start } }],
+      })
+        .sort({ openedAt: -1 })
         .select("openingCashMinor")
         .lean(),
       DailyClosingModel.findOne({
@@ -143,7 +200,7 @@ export const buildDailyClosingData = async (
   const effectiveOpeningCash =
     openingCashMinor !== undefined
       ? openingCashMinor
-      : (firstShift?.openingCashMinor ?? 0);
+      : (firstShift?.openingCashMinor ?? spanningShift?.openingCashMinor ?? 0);
 
   const summary = computeDailyClosingSummary({
     openingCashMinor: effectiveOpeningCash,
@@ -159,12 +216,14 @@ export const buildDailyClosingData = async (
     actualCashMinor,
   });
 
-  return {
+  return serializeDailyClosingPreview({
     branch: { _id: branch._id, name: branch.name },
     businessDate,
+    start,
+    end,
     existingClosed,
     summary,
-  };
+  });
 };
 
 export const previewDailyClosing = async (query, user) =>
@@ -179,13 +238,13 @@ export const submitDailyClosing = async (input, user, ip) => {
       .populate("branchId", "name")
       .populate("closedBy", "fullName")
       .lean();
-    if (dup) return { closing: dup, duplicate: true };
+    if (dup) return { closing: serializeDailyClosingRecord(dup), duplicate: true };
   }
 
   const built = await buildDailyClosingData(
     {
       branchId: input.branchId,
-      date: input.businessDate,
+      closingDate: input.closingDate ?? input.businessDate,
       openingCashMinor: input.openingCashMinor,
       actualCashMinor: input.actualCashMinor,
     },
@@ -266,7 +325,7 @@ export const submitDailyClosing = async (input, user, ip) => {
     .populate("closedBy", "fullName")
     .lean();
 
-  return { closing: populated, duplicate: false };
+  return { closing: serializeDailyClosingRecord(populated), duplicate: false };
 };
 
 export const listDailyClosings = async (query, user) => {
@@ -278,8 +337,10 @@ export const listDailyClosings = async (query, user) => {
   const branchScope = allowedBranchFilter(user, query.branchId);
   if (branchScope) filter.branchId = branchScope;
   if (query.status) filter.status = query.status;
-  if (query.from || query.to) {
+  const exactDate = query.closingDate ?? query.businessDate;
+  if (exactDate || query.from || query.to) {
     filter.businessDate = {};
+    if (exactDate) filter.businessDate.$eq = exactDate;
     if (query.from) filter.businessDate.$gte = query.from;
     if (query.to) filter.businessDate.$lte = query.to;
   }
@@ -296,7 +357,11 @@ export const listDailyClosings = async (query, user) => {
     DailyClosingModel.countDocuments(filter),
   ]);
 
-  return { count: rows.length, data: rows, meta: buildMeta({ ...p, total }) };
+  return {
+    count: rows.length,
+    data: rows.map(serializeDailyClosingRecord),
+    meta: buildMeta({ ...p, total }),
+  };
 };
 
 export const getDailyClosing = async (id, user) => {
@@ -312,7 +377,7 @@ export const getDailyClosing = async (id, user) => {
   await assertBranchAccess(user, doc.branchId._id ?? doc.branchId, {
     requireActive: false,
   });
-  return doc;
+  return serializeDailyClosingRecord(doc);
 };
 
 export const reopenDailyClosing = async (id, { reason }, user, ip) => {

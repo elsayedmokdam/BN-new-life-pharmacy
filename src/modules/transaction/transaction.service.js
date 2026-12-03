@@ -72,8 +72,8 @@ export function buildTransactionStatusDescriptor({
       return {
         model: DailyClosingModel,
         filter: { ownerId, closedBy: userId, idempotencyKey: key },
-        select: "_id closingDate status createdAt",
-        referenceField: "closingDate",
+        select: "_id closingNumber businessDate status createdAt",
+        referenceField: "closingNumber",
       };
     case "shift_handover":
       return {
