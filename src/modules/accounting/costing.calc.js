@@ -109,6 +109,7 @@ export const computeReturnLineRefund = ({
 export const computeHandoverReconciliation = ({
   openingCashMinor,
   cashSalesTotalMinor = 0,
+  cashCollectionsTotalMinor = 0,
   cashDepositsTotalMinor = 0,
   cashRefundsTotalMinor = 0,
   cashExpensesTotalMinor = 0,
@@ -118,6 +119,7 @@ export const computeHandoverReconciliation = ({
   const expectedCashMinor =
     openingCashMinor +
     cashSalesTotalMinor +
+    cashCollectionsTotalMinor +
     cashDepositsTotalMinor -
     cashRefundsTotalMinor -
     cashExpensesTotalMinor -

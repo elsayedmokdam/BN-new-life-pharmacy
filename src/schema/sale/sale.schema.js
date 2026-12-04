@@ -2,7 +2,9 @@ import { z } from "zod";
 import { generalValidationFields as f } from "../../common/validation.js";
 import {
   CustomerTypeEnum,
+  DeliveryStatusEnum,
   ReturnConditionEnum,
+  SaleInvoiceTypeEnum,
   SaleStatusEnum,
   SaleUnitEnum,
 } from "../../common/enum/index.js";
@@ -74,6 +76,14 @@ export const createSaleSchema = (lang) =>
       applyCustomerCredit: z.boolean().optional(),
       transferOverpaymentToCredit: z.boolean().optional(),
       allowPartialPayment: z.boolean().optional(),
+      invoiceType: z
+        .enum(Object.values(SaleInvoiceTypeEnum))
+        .default(SaleInvoiceTypeEnum.IMMEDIATE),
+      deliveryAssigneeId: f.optionalId(lang),
+      deliveryAddress: f.optionalText(400),
+      deliveryPhone: f.optionalPhone(lang),
+      deliveryFeeMinor: f.minor(lang, { min: 0, name: "Delivery fee" }).default(0),
+      deliveryNotes: f.optionalText(1000),
       notes: f.optionalText(1000),
       idempotencyKey: f.optionalText(64),
     }),
@@ -118,6 +128,8 @@ export const listSalesSchema = (lang) =>
       shiftId: f.optionalId(lang),
       cashierId: f.optionalId(lang),
       status: z.enum(Object.values(SaleStatusEnum)).optional(),
+      invoiceType: z.enum(Object.values(SaleInvoiceTypeEnum)).optional(),
+      deliveryStatus: z.enum(Object.values(DeliveryStatusEnum)).optional(),
       from: f.optionalDate(lang),
       to: f.optionalDate(lang),
     }),

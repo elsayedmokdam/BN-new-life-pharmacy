@@ -3,7 +3,11 @@ import {
   RoleEnum,
   UserStatusEnum,
 } from "../enum/index.js";
-import { NotificationModel, UserModel } from "../../DB/models/index.js";
+import {
+  NotificationModel,
+  NotificationSettingModel,
+  UserModel,
+} from "../../DB/models/index.js";
 
 export const buildLowStockAlertKey = (branchId, medicineId) =>
   `low_stock:${String(branchId)}:${String(medicineId)}`;
@@ -102,12 +106,52 @@ export const notifyUser = async ({
   message,
   messageAr,
   severity = "info",
+  alertKey = null,
+  actionUrl = null,
+  metadata = null,
+  preferenceKey = null,
   entityType,
   entityId,
 }) => {
   try {
-    if (!userId) return;
-    await NotificationModel.create({
+    if (!userId) return null;
+
+    if (ownerId && preferenceKey) {
+      const ns = await NotificationSettingModel.findOne({ ownerId })
+        .select(`inAppEnabled ${preferenceKey}`)
+        .lean();
+      if (ns && (ns.inAppEnabled === false || ns[preferenceKey] === false)) {
+        return null;
+      }
+    }
+
+    if (alertKey && ownerId) {
+      return await NotificationModel.findOneAndUpdate(
+        { ownerId, alertKey, status: "active" },
+        {
+          $setOnInsert: {
+            userId,
+            ownerId,
+            branchId,
+            type,
+            title,
+            titleAr: titleAr ?? title,
+            message,
+            messageAr: messageAr ?? message,
+            severity,
+            alertKey,
+            actionUrl,
+            metadata,
+            status: "active",
+            entityType,
+            entityId,
+          },
+        },
+        { upsert: true, new: true },
+      );
+    }
+
+    return await NotificationModel.create({
       userId,
       ownerId,
       branchId,
@@ -117,11 +161,17 @@ export const notifyUser = async ({
       message,
       messageAr: messageAr ?? message,
       severity,
+      alertKey,
+      actionUrl,
+      metadata,
       entityType,
       entityId,
     });
   } catch (e) {
-    console.error("notifyUser failed:", e.message);
+    if (e.code !== 11000) {
+      console.error("notifyUser failed:", e.message);
+    }
+    return null;
   }
 };
 
@@ -134,10 +184,14 @@ export const notifyOwner = async ({
   message,
   messageAr,
   severity = "info",
+  alertKey = null,
+  actionUrl = null,
+  metadata = null,
+  preferenceKey = null,
   entityType,
   entityId,
 }) => {
-  if (!ownerId) return;
+  if (!ownerId) return null;
   return notifyUser({
     userId: ownerId,
     ownerId,
@@ -148,6 +202,10 @@ export const notifyOwner = async ({
     message,
     messageAr,
     severity,
+    alertKey,
+    actionUrl,
+    metadata,
+    preferenceKey,
     entityType,
     entityId,
   });

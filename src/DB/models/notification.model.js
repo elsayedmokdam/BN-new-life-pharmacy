@@ -44,6 +44,7 @@ const notificationSchema = new mongoose.Schema(
       type: mongoose.Schema.Types.Mixed,
       default: null,
     },
+    actionUrl: { type: String, trim: true, maxlength: 300, default: null },
     entityType: String,
     entityId: mongoose.Schema.Types.ObjectId,
   },

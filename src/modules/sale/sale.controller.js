@@ -9,8 +9,23 @@ import {
   subscriptionGuardMiddleware as subscriptionGuard,
   validationMiddleware as validation,
 } from "../../middleware/index.js";
-import { ALLOWED_IMAGE_MIMES } from "../../middleware/uploadFiles.middleware.js";
+import {
+  ALLOWED_DOC_MIMES,
+  ALLOWED_IMAGE_MIMES,
+} from "../../middleware/uploadFiles.middleware.js";
 import { idSchema } from "../../schema/common/common.schema.js";
+import {
+  cancelDeliverySchema,
+  listPendingDeliveriesSchema,
+  reconcileDeliveryCollectionSchema,
+  updateDeliveryStatusSchema,
+} from "../../schema/delivery/delivery.schema.js";
+import {
+  cancelOrFailDelivery,
+  listPendingDeliveries,
+  reconcileDeliveryCollection,
+  updateDeliveryStatus,
+} from "../delivery/delivery.service.js";
 import {
   createReturnSchema,
   createSaleSchema,
@@ -181,6 +196,82 @@ router.post(
       status: 201,
       message: "Cash return processed",
       data: await createReturn(req.validated.body, req.user, req.ip),
+    }),
+);
+
+router.get(
+  "/deliveries/pending",
+  validation(listPendingDeliveriesSchema),
+  async (req, res) =>
+    successResponse({
+      res,
+      data: await listPendingDeliveries(req.validated.query, req.user),
+    }),
+);
+
+router.patch(
+  "/:id/delivery-status",
+  subscriptionGuard({ write: true }),
+  requirePermission("canManageDeliveryInvoices"),
+  validation(updateDeliveryStatusSchema),
+  async (req, res) =>
+    successResponse({
+      res,
+      message: "Delivery status updated",
+      data: await updateDeliveryStatus(
+        req.validated.params.id,
+        req.validated.body,
+        req.user,
+        req.ip,
+      ),
+    }),
+);
+
+router.post(
+  "/:id/delivery-collect",
+  subscriptionGuard({ write: true }),
+  requirePermission("canReconcileDeliveryCash"),
+  fileUploadMiddleware({
+    fieldName: "receipt",
+    allowedMimes: ALLOWED_DOC_MIMES,
+    required: false,
+    maxMb: 8,
+  }),
+  validation(reconcileDeliveryCollectionSchema),
+  async (req, res) => {
+    const result = await reconcileDeliveryCollection(
+      req.validated.params.id,
+      req.validated.body,
+      req.uploadedFile ?? null,
+      req.user,
+      req.ip,
+    );
+    return successResponse({
+      res,
+      status: result.duplicate ? 200 : 201,
+      message: result.duplicate
+        ? "Duplicate delivery collection ignored"
+        : "Delivery collection reconciled",
+      data: result,
+    });
+  },
+);
+
+router.post(
+  "/:id/delivery-cancel",
+  subscriptionGuard({ write: true }),
+  requirePermission("canCancelDeliveryInvoices"),
+  validation(cancelDeliverySchema),
+  async (req, res) =>
+    successResponse({
+      res,
+      message: "Delivery invoice cancelled and stock restored",
+      data: await cancelOrFailDelivery(
+        req.validated.params.id,
+        req.validated.body,
+        req.user,
+        req.ip,
+      ),
     }),
 );
 

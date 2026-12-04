@@ -33,6 +33,7 @@ import {
   serializeActiveShift,
   serializeHandoverResult,
 } from "./shift.serializer.js";
+import { linkOpenedShiftToAttendance } from "./attendance.service.js";
 
 export const getCurrentShift = async (query, user) => {
   const filter = { ownerId: user.ownerId, status: ShiftStatusEnum.OPEN };
@@ -84,6 +85,13 @@ export const openShift = async ({ branchId, openingCashMinor }, user, ip) => {
       entityId: shift._id,
       newValues: { openingCashMinor },
       ip,
+    });
+
+    await linkOpenedShiftToAttendance({
+      shift,
+      ownerId: user.ownerId,
+    }).catch((err) => {
+      console.error("Failed to link shift to attendance:", err.message);
     });
 
     const populated = await ShiftModel.findById(shift._id)
@@ -230,6 +238,7 @@ export const submitBlindHandover = async (
       computeHandoverReconciliation({
         openingCashMinor: closedShift.openingCashMinor,
         cashSalesTotalMinor: closedShift.cashSalesTotalMinor,
+        cashCollectionsTotalMinor: closedShift.cashCollectionsTotalMinor ?? 0,
         cashDepositsTotalMinor: closedShift.cashDepositsTotalMinor,
         cashRefundsTotalMinor: closedShift.cashRefundsTotalMinor,
         cashExpensesTotalMinor: closedShift.cashExpensesTotalMinor,
@@ -246,6 +255,7 @@ export const submitBlindHandover = async (
           employeeId: closedShift.employeeId,
           openingCashMinor: closedShift.openingCashMinor,
           cashSalesTotalMinor: closedShift.cashSalesTotalMinor,
+          cashCollectionsTotalMinor: closedShift.cashCollectionsTotalMinor ?? 0,
           cashRefundsTotalMinor: closedShift.cashRefundsTotalMinor,
           cashExpensesTotalMinor: closedShift.cashExpensesTotalMinor,
           cashDepositsTotalMinor: closedShift.cashDepositsTotalMinor,

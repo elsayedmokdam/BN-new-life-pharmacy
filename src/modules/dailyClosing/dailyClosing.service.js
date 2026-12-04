@@ -135,6 +135,10 @@ export const buildDailyClosingData = async (
         type: {
           $in: [
             CashTransactionTypeEnum.EXPENSE,
+            CashTransactionTypeEnum.EXPENSE_VOID_REVERSAL,
+            CashTransactionTypeEnum.SUPPLIER_PAYMENT,
+            CashTransactionTypeEnum.EMPLOYEE_PAYROLL,
+            CashTransactionTypeEnum.EMPLOYEE_RECOVERY,
             CashTransactionTypeEnum.DEPOSIT,
             CashTransactionTypeEnum.WITHDRAWAL,
           ],
@@ -191,10 +195,19 @@ export const buildDailyClosingData = async (
   for (const tx of cashTxs) {
     if (tx.type === CashTransactionTypeEnum.EXPENSE)
       cashExpensesMinor += tx.amountMinor;
-    else if (tx.type === CashTransactionTypeEnum.DEPOSIT)
-      cashDepositsMinor += tx.amountMinor;
-    else if (tx.type === CashTransactionTypeEnum.WITHDRAWAL)
+    else if (tx.type === CashTransactionTypeEnum.EXPENSE_VOID_REVERSAL)
+      cashExpensesMinor = Math.max(0, cashExpensesMinor - tx.amountMinor);
+    else if (
+      tx.type === CashTransactionTypeEnum.SUPPLIER_PAYMENT ||
+      tx.type === CashTransactionTypeEnum.EMPLOYEE_PAYROLL ||
+      tx.type === CashTransactionTypeEnum.WITHDRAWAL
+    )
       cashWithdrawalsMinor += tx.amountMinor;
+    else if (
+      tx.type === CashTransactionTypeEnum.DEPOSIT ||
+      tx.type === CashTransactionTypeEnum.EMPLOYEE_RECOVERY
+    )
+      cashDepositsMinor += tx.amountMinor;
   }
 
   const effectiveOpeningCash =

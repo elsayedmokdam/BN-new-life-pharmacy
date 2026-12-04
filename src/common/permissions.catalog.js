@@ -14,6 +14,8 @@ export const PERMISSION_CATEGORIES = [
       { key: "canRejectPurchases", default: false },
       { key: "canCreatePurchaseReturns", default: false },
       { key: "canApprovePurchaseReturns", default: false },
+      { key: "canRecordSupplierPayments", default: false },
+      { key: "canViewSupplierLedger", default: false },
     ],
   },
   {
@@ -27,6 +29,9 @@ export const PERMISSION_CATEGORIES = [
       { key: "canProcessReturns", default: false },
       { key: "canApproveReturns", default: false },
       { key: "canViewSalesHistory", default: true },
+      { key: "canManageDeliveryInvoices", default: true },
+      { key: "canReconcileDeliveryCash", default: false },
+      { key: "canCancelDeliveryInvoices", default: false },
     ],
   },
   {
@@ -48,6 +53,7 @@ export const PERMISSION_CATEGORIES = [
       { key: "canViewBatches", default: true },
       { key: "canPerformStockAdjustments", default: false },
       { key: "canViewStockAlerts", default: true },
+      { key: "canViewNearExpiryAlerts", default: true },
       { key: "canRequestTransfers", default: true },
       { key: "canApproveTransfers", default: false },
     ],
@@ -90,6 +96,8 @@ export const PERMISSION_CATEGORIES = [
     permissions: [
       { key: "canRecordDrawerExpenses", default: false },
       { key: "canManageSettings", default: false },
+      { key: "canManageDeliveryPersonnel", default: false },
+      { key: "canManageShiftSchedules", default: false },
     ],
   },
 ];

@@ -15,6 +15,7 @@ import {
   customerController,
   dailyClosingController,
   dashboardController,
+  deliveryPersonController,
   expenseController,
   fileController,
   inventoryController,
@@ -22,6 +23,7 @@ import {
   notificationController,
   ocrController,
   ownerController,
+  payrollController,
   posController,
   purchaseController,
   reportController,
@@ -78,10 +80,12 @@ export const createApp = () => {
   app.use("/ocr", ocrController);
   app.use("/inventory", inventoryController);
   app.use("/sales", saleController);
+  app.use("/delivery-personnel", deliveryPersonController);
   app.use("/pos", posController);
   app.use("/shifts", shiftController);
   app.use("/daily-closing", dailyClosingController);
   app.use("/expenses", expenseController);
+  app.use("/payroll", payrollController);
   app.use("/dashboard", dashboardController);
   app.use("/reports", reportController);
   app.use("/notifications", notificationController);

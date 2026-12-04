@@ -2,6 +2,7 @@ import {
   ActivityActionEnum,
   BarcodeSourceEnum,
   BarcodeTypeEnum,
+  BatchStatusEnum,
   MedicineDataSourceEnum,
   MedicineRegistrationStatusEnum,
   MedicineScopeEnum,
@@ -32,7 +33,11 @@ import {
   TenantMedicineSettingModel,
 } from "../../DB/models/index.js";
 import { assertBranchAccess } from "../../middleware/authorization.middleware.js";
-import { previewFefoBatches } from "../accounting/fefo.service.js";
+import {
+  evaluateNearExpiry,
+  previewFefoBatches,
+  startOfTodayUtc,
+} from "../accounting/fefo.service.js";
 import { getTenantSettings } from "../settings/settings.service.js";
 import { parseScannedBarcode } from "./barcode.parser.js";
 import { buildBarcodeMatchClause } from "./barcodeSearch.service.js";
@@ -373,15 +378,52 @@ export const lookupMedicines = async (query, user) => {
 
   if (!query.branchId || !enriched.length) return enriched;
 
-  const stockRows = await PharmacyStockModel.find({
+  const medIds = enriched.map((m) => m._id);
+  const [settings, stockRows] = await Promise.all([
+    getTenantSettings(user.ownerId),
+    PharmacyStockModel.find({
+      ownerId: user.ownerId,
+      branchId: query.branchId,
+      medicineId: { $in: medIds },
+    }).lean(),
+  ]);
+
+  const todayStart = startOfTodayUtc(settings.timezone);
+  const eligibleBatchRows = await StockBatchModel.find({
     ownerId: user.ownerId,
     branchId: query.branchId,
-    medicineId: { $in: enriched.map((m) => m._id) },
-  }).lean();
+    medicineId: { $in: medIds },
+    status: BatchStatusEnum.ACTIVE,
+    remainingQuantity: { $gt: 0 },
+    expiryDate: { $gt: todayStart },
+  })
+    .select("_id medicineId batchNumber expiryDate remainingQuantity")
+    .sort({ expiryDate: 1, createdAt: 1, _id: 1 })
+    .lean();
+
+  const batchMap = new Map();
+  for (const b of eligibleBatchRows) {
+    const key = String(b.medicineId);
+    const list = batchMap.get(key) ?? [];
+    if (list.length < 6) list.push(b);
+    batchMap.set(key, list);
+  }
+
+  const nearExpiryThreshold =
+    settings.posNearExpiryAlertDays ??
+    (Array.isArray(settings.expiryAlertDays) && settings.expiryAlertDays.length
+      ? Math.max(...settings.expiryAlertDays)
+      : 90);
   const sMap = new Map(stockRows.map((s) => [String(s.medicineId), s]));
 
-  return enriched.map((m) => {
+  const results = enriched.map((m) => {
     const st = sMap.get(String(m._id));
+    const medBatches = batchMap.get(String(m._id)) ?? [];
+    const nearExpiry = evaluateNearExpiry(
+      medBatches,
+      nearExpiryThreshold,
+      settings.timezone,
+    );
     const packPrice = st?.sellingPriceMinor || m.defaultSellingPriceMinor || 0;
     const stripPrice = resolveEffectiveStripPriceMinor({
       packSellingPriceMinor: packPrice,
@@ -398,9 +440,27 @@ export const lookupMedicines = async (query, user) => {
       availableQuantity: avail,
       availableCompletePacks: breakdown.completePacks,
       availableLooseStrips: breakdown.looseStrips,
-      nearestExpiryDate: st?.nearestExpiryDate ?? null,
+      nearestExpiryDate:
+        nearExpiry.nearestEligibleBatch?.expiryDate ?? st?.nearestExpiryDate ?? null,
+      nearestEligibleBatch: nearExpiry.nearestEligibleBatch,
+      daysUntilExpiry: nearExpiry.daysUntilExpiry,
+      isNearExpiry: nearExpiry.isNearExpiry,
+      nearExpiryThresholdDays: nearExpiry.nearExpiryThresholdDays,
+      eligibleBatches: nearExpiry.eligibleBatches,
       stockStatus: st?.stockStatus ?? "out_of_stock",
     };
+  });
+
+  // Prioritize medicines with available near-expiry eligible batches first (FEFO awareness)
+  return results.sort((a, b) => {
+    const aAvail = (a.availableQuantity ?? 0) > 0 ? 1 : 0;
+    const bAvail = (b.availableQuantity ?? 0) > 0 ? 1 : 0;
+    if (aAvail !== bAvail) return bAvail - aAvail;
+    if (a.isNearExpiry !== b.isNearExpiry) return a.isNearExpiry ? -1 : 1;
+    if (a.isNearExpiry && b.isNearExpiry) {
+      return (a.daysUntilExpiry ?? 9999) - (b.daysUntilExpiry ?? 9999);
+    }
+    return String(a.brandName ?? "").localeCompare(String(b.brandName ?? ""));
   });
 };
 

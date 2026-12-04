@@ -5,10 +5,13 @@ import {
   CashTransactionTypeEnum,
   CustomerLedgerTypeEnum,
   CustomerTypeEnum,
+  DeliveryStatusEnum,
   NotificationTypeEnum,
   PaymentMethodEnum,
   ReturnConditionEnum,
   RoleEnum,
+  SaleInvoiceTypeEnum,
+  SalePaymentStatusEnum,
   SalePaymentSummaryEnum,
   SaleStatusEnum,
   ShiftStatusEnum,
@@ -41,6 +44,8 @@ import {
   CashTransactionModel,
   CustomerLedgerModel,
   CustomerModel,
+  DeliveryCollectionModel,
+  DeliveryPersonModel,
   MedicineBarcodeModel,
   MedicineModel,
   nextSequence,
@@ -67,6 +72,7 @@ import {
 } from "../accounting/costing.calc.js";
 import {
   allocateFefoBatches,
+  evaluateNearExpiry,
   previewFefoBatches,
   refreshStockSummary,
 } from "../accounting/fefo.service.js";
@@ -215,6 +221,25 @@ export const scanBarcodeForPos = async (
     warnings.push("Scanned package expiry date is expired — verify physical pack before dispensing");
   }
 
+  const nearExpiryThreshold =
+    settings.posNearExpiryAlertDays ??
+    (Array.isArray(settings.expiryAlertDays) && settings.expiryAlertDays.length
+      ? Math.max(...settings.expiryAlertDays)
+      : 90);
+  const nearExpiry = evaluateNearExpiry(
+    fefo.eligibleBatches,
+    nearExpiryThreshold,
+    settings.timezone,
+  );
+  if (nearExpiry.isNearExpiry && nearExpiry.nearestEligibleBatch) {
+    const expStr = new Date(nearExpiry.nearestEligibleBatch.expiryDate)
+      .toISOString()
+      .slice(0, 10);
+    warnings.push(
+      `Near-expiry batch (${nearExpiry.nearestEligibleBatch.batchNumber}) expires on ${expStr}. Available quantity: ${nearExpiry.nearestEligibleBatch.remainingQuantity}.`,
+    );
+  }
+
   let reason = "ok";
   let posReady = true;
   if (fefo.availableQuantity <= 0) {
@@ -251,7 +276,11 @@ export const scanBarcodeForPos = async (
     availableCompletePacks: breakdown.completePacks,
     availableLooseStrips: breakdown.looseStrips,
     expiredStockQuantity: fefo.expiredStockQuantity,
-    eligibleBatches: fefo.eligibleBatches,
+    eligibleBatches: nearExpiry.eligibleBatches,
+    nearestEligibleBatch: nearExpiry.nearestEligibleBatch,
+    daysUntilExpiry: nearExpiry.daysUntilExpiry,
+    isNearExpiry: nearExpiry.isNearExpiry,
+    nearExpiryThresholdDays: nearExpiry.nearExpiryThresholdDays,
     fefoPreview: fefo.previewAllocations,
     warnings,
   };
@@ -576,18 +605,120 @@ export const createSale = async (input, user, ip) => {
       }
     }
 
-    const totalMinor = subtotalMinor - totalDiscountMinor;
-    const settlement = computeSaleSettlement({
-      totalMinor,
-      payments: input.payments,
-      legacyPaymentMethod: input.paymentMethod ?? PaymentMethodEnum.CASH,
-      legacyCashReceivedMinor: input.cashReceivedMinor,
-      hasCustomer: Boolean(customerDoc),
-      customerBalanceMinor: customerDoc?.balanceMinor ?? 0,
-      applyCustomerCredit: Boolean(input.applyCustomerCredit),
-      transferOverpaymentToCredit: Boolean(input.transferOverpaymentToCredit),
-      allowPartialPayment: Boolean(input.allowPartialPayment),
-    });
+    const isDelivery = input.invoiceType === SaleInvoiceTypeEnum.DELIVERY;
+    if (
+      isDelivery &&
+      user.role === RoleEnum.STAFF &&
+      user.permissions?.canManageDeliveryInvoices === false
+    ) {
+      throw ForbiddenException({
+        message: "You are not authorized to create delivery sales invoices",
+      });
+    }
+
+    let deliveryAssigneeId = null;
+    let deliveryAssigneeSnapshot = null;
+    if (isDelivery) {
+      if (!input.deliveryAssigneeId) {
+        throw BadRequestException({
+          message: "A delivery person must be assigned for delivery invoices",
+        });
+      }
+      const assignee = await DeliveryPersonModel.findOne({
+        _id: input.deliveryAssigneeId,
+        ownerId: user.ownerId,
+        isActive: true,
+      })
+        .session(session)
+        .lean();
+      if (!assignee) {
+        throw NotFoundException({
+          message: "Selected delivery person not found or inactive",
+        });
+      }
+      if (
+        Array.isArray(assignee.branchIds) &&
+        assignee.branchIds.length > 0 &&
+        !assignee.branchIds.some((bid) => String(bid) === String(input.branchId))
+      ) {
+        throw BadRequestException({
+          message: "Selected delivery person is not assigned to this branch",
+        });
+      }
+      deliveryAssigneeId = assignee._id;
+      deliveryAssigneeSnapshot = {
+        deliveryPersonId: assignee._id,
+        type: assignee.type,
+        fullName: assignee.fullName,
+        phone: assignee.phone,
+        companyName: assignee.companyName ?? null,
+        vehicleType: assignee.vehicleType ?? null,
+        plateNumber: assignee.plateNumber ?? null,
+        employeeId: assignee.employeeId ?? null,
+      };
+    }
+
+    const deliveryFeeMinor = isDelivery ? (input.deliveryFeeMinor ?? 0) : 0;
+    const totalMinor = subtotalMinor - totalDiscountMinor + deliveryFeeMinor;
+
+    let settlement;
+    if (isDelivery) {
+      const hasUpfrontPayments =
+        (Array.isArray(input.payments) && input.payments.length > 0) ||
+        (input.cashReceivedMinor ?? 0) > 0 ||
+        Boolean(input.applyCustomerCredit);
+
+      if (!hasUpfrontPayments) {
+        settlement = {
+          paymentSummaryMethod: SalePaymentSummaryEnum.UNPAID,
+          paymentStatus: SalePaymentStatusEnum.UNPAID,
+          recordedPayments: [],
+          paidMinor: 0,
+          creditAppliedMinor: 0,
+          unpaidMinor: totalMinor,
+          overpaymentCreditMinor: 0,
+          cashTenderedMinor: 0,
+          changeReturnedMinor: 0,
+          netCashInDrawerMinor: 0,
+          ledgerDeltaMinor: 0,
+          newCustomerBalanceMinor: customerDoc?.balanceMinor ?? 0,
+        };
+      } else {
+        // Prepayment on delivery: remaining unpaid stays pending delivery collection (NOT customer debt yet)
+        const baseSettlement = computeSaleSettlement({
+          totalMinor,
+          payments: input.payments,
+          legacyPaymentMethod: input.paymentMethod ?? PaymentMethodEnum.CASH,
+          legacyCashReceivedMinor: input.cashReceivedMinor,
+          hasCustomer: true,
+          customerBalanceMinor: customerDoc?.balanceMinor ?? 0,
+          applyCustomerCredit: Boolean(input.applyCustomerCredit && customerDoc),
+          transferOverpaymentToCredit: Boolean(
+            input.transferOverpaymentToCredit && customerDoc,
+          ),
+          allowPartialPayment: true,
+        });
+        settlement = {
+          ...baseSettlement,
+          // Do not charge customer debt until delivery reconciliation!
+          ledgerDeltaMinor:
+            baseSettlement.overpaymentCreditMinor -
+            baseSettlement.creditAppliedMinor,
+        };
+      }
+    } else {
+      settlement = computeSaleSettlement({
+        totalMinor,
+        payments: input.payments,
+        legacyPaymentMethod: input.paymentMethod ?? PaymentMethodEnum.CASH,
+        legacyCashReceivedMinor: input.cashReceivedMinor,
+        hasCustomer: Boolean(customerDoc),
+        customerBalanceMinor: customerDoc?.balanceMinor ?? 0,
+        applyCustomerCredit: Boolean(input.applyCustomerCredit),
+        transferOverpaymentToCredit: Boolean(input.transferOverpaymentToCredit),
+        allowPartialPayment: Boolean(input.allowPartialPayment),
+      });
+    }
     const grossProfitMinor = totalMinor - totalCogsMinor;
 
     const [sale] = await SalesInvoiceModel.create(
@@ -618,7 +749,33 @@ export const createSale = async (input, user, ip) => {
           changeReturnedMinor: settlement.changeReturnedMinor,
           totalCogsMinor,
           grossProfitMinor,
-          status: SaleStatusEnum.COMPLETED,
+          status: isDelivery
+            ? SaleStatusEnum.PENDING_DELIVERY
+            : SaleStatusEnum.COMPLETED,
+          invoiceType: isDelivery
+            ? SaleInvoiceTypeEnum.DELIVERY
+            : SaleInvoiceTypeEnum.IMMEDIATE,
+          deliveryStatus: isDelivery ? DeliveryStatusEnum.PREPARING : null,
+          deliveryAssigneeId,
+          deliveryAssigneeSnapshot,
+          deliveryAddress: isDelivery
+            ? input.deliveryAddress?.trim() || customerSnapshot?.address || null
+            : null,
+          deliveryPhone: isDelivery
+            ? input.deliveryPhone?.trim() || customerSnapshot?.phone || null
+            : null,
+          deliveryFeeMinor,
+          deliveryNotes: isDelivery ? input.deliveryNotes?.trim() || null : null,
+          deliveryTimeline: isDelivery
+            ? [
+                {
+                  status: DeliveryStatusEnum.PREPARING,
+                  at: now,
+                  by: user._id,
+                  note: input.deliveryNotes?.trim() || null,
+                },
+              ]
+            : [],
           notes: input.notes,
           idempotencyKey: input.idempotencyKey,
           cashierId: user._id,
@@ -771,7 +928,7 @@ export const createSale = async (input, user, ip) => {
         });
         runningBal = nextBal;
       }
-      if (settlement.unpaidMinor > 0) {
+      if (!isDelivery && settlement.unpaidMinor > 0) {
         const nextBal = runningBal - settlement.unpaidMinor;
         ledgerDocs.push({
           ownerId: user.ownerId,
@@ -864,6 +1021,8 @@ export const listSales = async (query, user) => {
     filter.cashierId = query.cashierId;
   }
   if (query.status) filter.status = query.status;
+  if (query.invoiceType) filter.invoiceType = query.invoiceType;
+  if (query.deliveryStatus) filter.deliveryStatus = query.deliveryStatus;
   if (query.from || query.to) {
     filter.soldAt = {};
     if (query.from) filter.soldAt.$gte = combineDateTime(query.from);
@@ -904,7 +1063,7 @@ export const getSale = async (id, user) => {
     requireActive: false,
   });
 
-  const [items, returns] = await Promise.all([
+  const [items, returns, deliveryCollections] = await Promise.all([
     SalesInvoiceItemModel.find({ salesInvoiceId: sale._id })
       .populate("medicineId", "barcode brandName")
       .lean(),
@@ -912,11 +1071,18 @@ export const getSale = async (id, user) => {
       .sort({ returnedAt: -1 })
       .populate("processedBy", "fullName")
       .lean(),
+    sale.invoiceType === SaleInvoiceTypeEnum.DELIVERY
+      ? DeliveryCollectionModel.find({ salesInvoiceId: sale._id })
+          .sort({ reconciledAt: -1 })
+          .populate("reconciledBy", "fullName")
+          .lean()
+      : Promise.resolve([]),
   ]);
 
   return {
     ...serializeSale(sale, items, user.role),
     returns: returns.map((r) => serializeReturn(r, [], user.role)),
+    deliveryCollections,
   };
 };
 

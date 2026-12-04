@@ -123,7 +123,7 @@ router.get(
 
 router.get(
   "/alerts/expiry",
-  authorization(RoleEnum.OWNER),
+  requirePermission("canViewStockAlerts"),
   validation(expiryAlertSchema),
   async (req, res) =>
     successResponse({

@@ -15,6 +15,7 @@ export const updateBusinessSettingsSchema = (lang) =>
       defaultTheme: z.enum(Object.values(ThemeEnum)).optional(),
       receiptHeader: f.optionalText(300),
       receiptFooter: f.optionalText(300),
+      shiftLateGraceMinutes: z.coerce.number().int().min(0).max(120).optional(),
     }),
     headers: f.header(),
   });
@@ -29,6 +30,7 @@ export const updateInventorySettingsSchema = (lang) =>
         .min(1)
         .max(6)
         .optional(),
+      posNearExpiryAlertDays: z.coerce.number().int().min(1).max(365).optional(),
       defaultMaxDiscountBps: f.rateBps(lang).optional(),
       allowAnonymousReturns: z.boolean().optional(),
     }),

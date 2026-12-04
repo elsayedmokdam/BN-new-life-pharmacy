@@ -35,6 +35,9 @@ mount("/handovers", K.HANDOVERS);
 mount("/returns", K.RETURNS);
 mount("/branch-comparison", K.BRANCH_COMPARISON);
 mount("/staff-performance", K.STAFF_PERFORMANCE);
+mount("/delivery-performance", K.DELIVERY_PERFORMANCE);
+mount("/supplier-ledger", K.SUPPLIER_LEDGER);
+mount("/attendance", K.ATTENDANCE);
 
 const fileName = (r, ext) =>
   `${r.kind}-${r.period?.from ?? new Date().toISOString().slice(0, 10)}.${ext}`;

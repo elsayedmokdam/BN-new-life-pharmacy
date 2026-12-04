@@ -54,11 +54,25 @@ const settingSchema = new mongoose.Schema(
       default: "Thank you for visiting. Wishing you good health!",
       maxlength: 300,
     },
+    shiftLateGraceMinutes: {
+      type: Number,
+      default: 15,
+      min: 0,
+      max: 120,
+      validate: Number.isInteger,
+    },
 
     // Inventory Settings
     defaultMinStockThreshold: { type: Number, default: 10, min: 0, validate: Number.isInteger },
     slowStockDays: { type: Number, default: 60, min: 7, max: 365, validate: Number.isInteger },
     expiryAlertDays: { type: [Number], default: [30, 60, 90] },
+    posNearExpiryAlertDays: {
+      type: Number,
+      default: 90,
+      min: 1,
+      max: 365,
+      validate: Number.isInteger,
+    },
     costPolicy: {
       type: String,
       enum: Object.values(CostPolicyEnum),

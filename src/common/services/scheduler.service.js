@@ -1,51 +1,199 @@
-// Periodic background alerts for subscription expiration & scheduled WhatsApp dead-stock digests.
+// Cluster-safe periodic scheduler:
+// 1. Subscription expiration reminders at 10, 5, and 1 days (tenant timezone, owner-only, exactly-once)
+// 2. Scheduled WhatsApp dead-stock digests
+// 3. Extensible 5-minute attendance monitoring hook (registered by shift attendance service)
+import os from "node:os";
+import { DateTime } from "luxon";
 import {
   NotificationTypeEnum,
   SubscriptionStatusEnum,
   WhatsappFrequencyEnum,
 } from "../enum/index.js";
+import { BUSINESS_TIMEZONE } from "../../config.js";
 import {
   NotificationSettingModel,
+  SchedulerLockModel,
+  SettingModel,
   SubscriptionModel,
 } from "../../DB/models/index.js";
 import { notifyOwner } from "./notification.service.js";
 import { sendDeadStockDigest } from "../../modules/whatsapp/whatsapp.service.js";
 
-export const runScheduledChecks = async () => {
-  const now = new Date();
-  const in7Days = new Date(now.getTime() + 7 * 86_400_000);
+export const SUBSCRIPTION_REMINDER_INTERVALS = [10, 5, 1];
+const WORKER_ID = `${os.hostname()}:${process.pid}`;
 
-  // 1. Pre-expiration subscription reminders
-  const expiring = await SubscriptionModel.find({
+/**
+ * Pure calendar-day difference in the tenant's timezone so midnight boundaries
+ * match the pharmacy's local clock rather than UTC.
+ */
+export const computeRemainingSubscriptionDays = (
+  expiresAt,
+  timezone = BUSINESS_TIMEZONE,
+  now = new Date(),
+) => {
+  const tz = timezone || BUSINESS_TIMEZONE;
+  const nowDay = DateTime.fromJSDate(new Date(now), { zone: tz }).startOf("day");
+  const expDay = DateTime.fromJSDate(new Date(expiresAt), { zone: tz }).startOf("day");
+  return Math.round(expDay.diff(nowDay, "days").days);
+};
+
+/**
+ * Picks the exact reminder interval (10, 5, or 1) that is due and has NOT yet
+ * been sent for this subscription's current `expiresAt`.
+ * Returns `null` if already sent, expired (<= 0), or more than 10 days remain.
+ */
+export const resolveSubscriptionReminderInterval = (
+  remainingDays,
+  sentReminderIntervals = [],
+  expiresAt,
+) => {
+  if (remainingDays <= 0 || remainingDays > 10) return null;
+
+  let dueInterval = null;
+  if (remainingDays <= 1) dueInterval = 1;
+  else if (remainingDays <= 5) dueInterval = 5;
+  else if (remainingDays <= 10) dueInterval = 10;
+
+  if (!dueInterval) return null;
+
+  const expTime = new Date(expiresAt).getTime();
+  const alreadySent = (sentReminderIntervals || []).some(
+    (r) =>
+      r.intervalDays === dueInterval &&
+      Math.abs(new Date(r.forExpiresAt).getTime() - expTime) < 60_000,
+  );
+  return alreadySent ? null : dueInterval;
+};
+
+/**
+ * Atomic MongoDB lease so PM2 cluster workers do not duplicate scheduled runs.
+ */
+export const acquireSchedulerLock = async (jobKey, ttlMs) => {
+  const now = new Date();
+  const lockedUntil = new Date(now.getTime() + ttlMs);
+  try {
+    const doc = await SchedulerLockModel.findOneAndUpdate(
+      {
+        jobKey,
+        $or: [{ lockedUntil: { $lte: now } }, { lockedBy: WORKER_ID }],
+      },
+      {
+        $set: { lockedBy: WORKER_ID, lockedUntil, lastRunAt: now },
+      },
+      { upsert: true, new: true },
+    );
+    return Boolean(doc && doc.lockedBy === WORKER_ID);
+  } catch (e) {
+    if (e.code === 11000) return false;
+    console.error(`Scheduler lock (${jobKey}) error:`, e.message);
+    return false;
+  }
+};
+
+export const checkSubscriptionExpirations = async (now = new Date()) => {
+  // Query slightly wider than 10 days (12 days) to accommodate all timezones safely
+  const horizon = new Date(now.getTime() + 12 * 86_400_000);
+
+  // Only ACTIVE subscriptions (excludes suspended, expired, grace_period, or renewed beyond 12d)
+  const candidates = await SubscriptionModel.find({
     status: SubscriptionStatusEnum.ACTIVE,
-    expiresAt: { $gt: now, $lte: in7Days },
-    $or: [
-      { notifiedExpiringAt: { $exists: false } },
-      { notifiedExpiringAt: { $lte: new Date(now.getTime() - 3 * 86_400_000) } },
-    ],
+    expiresAt: { $gt: now, $lte: horizon },
   });
 
-  for (const sub of expiring) {
-    const daysLeft = Math.max(
-      1,
-      Math.ceil((new Date(sub.expiresAt).getTime() - now.getTime()) / 86_400_000),
+  if (!candidates.length) return { sent: 0 };
+
+  const ownerIds = [...new Set(candidates.map((s) => String(s.ownerId)))];
+  const tenantSettings = await SettingModel.find({
+    scope: "tenant",
+    ownerId: { $in: ownerIds },
+  })
+    .select("ownerId timezone")
+    .lean();
+  const tzMap = new Map(
+    tenantSettings.map((s) => [String(s.ownerId), s.timezone || BUSINESS_TIMEZONE]),
+  );
+
+  let sent = 0;
+  for (const sub of candidates) {
+    const tz = tzMap.get(String(sub.ownerId)) || BUSINESS_TIMEZONE;
+    const remainingDays = computeRemainingSubscriptionDays(sub.expiresAt, tz, now);
+    const intervalDays = resolveSubscriptionReminderInterval(
+      remainingDays,
+      sub.sentReminderIntervals,
+      sub.expiresAt,
     );
+    if (!intervalDays) continue;
+
+    const expDateStr = DateTime.fromJSDate(new Date(sub.expiresAt), {
+      zone: tz,
+    }).toISODate();
+    const planName = sub.planSnapshot?.name || "Pharmacy Plan";
+    const severity = intervalDays === 1 ? "critical" : "warning";
+    const alertKey = `sub_expiring:${sub._id}:${intervalDays}d:${expDateStr}`;
+
+    // Atomically claim this interval before dispatching to eliminate race duplicates
+    const claimed = await SubscriptionModel.findOneAndUpdate(
+      {
+        _id: sub._id,
+        status: SubscriptionStatusEnum.ACTIVE,
+        expiresAt: sub.expiresAt,
+        sentReminderIntervals: {
+          $not: {
+            $elemMatch: {
+              intervalDays,
+              forExpiresAt: sub.expiresAt,
+            },
+          },
+        },
+      },
+      {
+        $set: { notifiedExpiringAt: now },
+        $push: {
+          sentReminderIntervals: {
+            intervalDays,
+            forExpiresAt: sub.expiresAt,
+            sentAt: now,
+          },
+        },
+      },
+      { new: true },
+    );
+
+    if (!claimed) continue;
+
     await notifyOwner({
       ownerId: sub.ownerId,
       type: NotificationTypeEnum.SUBSCRIPTION_EXPIRING,
-      title: "Subscription Expiring Soon",
-      titleAr: "تنبيه قرب انتهاء الاشتراك",
-      message: `Your subscription expires in ${daysLeft} day(s) on ${new Date(sub.expiresAt).toISOString().slice(0, 10)}. Please contact platform administration for cash renewal.`,
-      messageAr: `ينتهي اشتراكك خلال ${daysLeft} يوم في ${new Date(sub.expiresAt).toISOString().slice(0, 10)}. يرجى التواصل مع الإدارة للتجديد النقدي.`,
-      severity: "warning",
+      preferenceKey: "subscriptionAlerts",
+      alertKey,
+      title: `Subscription Expiring in ${remainingDays} Day(s) — ${planName}`,
+      titleAr: `تنبيه: اشتراكك (${planName}) ينتهي خلال ${remainingDays} يوم`,
+      message: `Your "${planName}" subscription expires on ${expDateStr} (${remainingDays} day(s) remaining). Please contact Platform Administration to renew your subscription before service interruption.`,
+      messageAr: `اشتراكك في باقة "${planName}" ينتهي بتاريخ ${expDateStr} (المتبقي ${remainingDays} يوم). يرجى التواصل مع إدارة المنصة لتجديد الاشتراك قبل توقف الخدمة.`,
+      severity,
+      actionUrl: "/owner/subscription",
+      metadata: {
+        planName,
+        expirationDate: expDateStr,
+        remainingDays,
+        intervalDays,
+      },
       entityType: "subscription",
       entityId: sub._id,
     });
-    sub.notifiedExpiringAt = now;
-    await sub.save();
+    sent += 1;
   }
 
-  // 2. Scheduled WhatsApp dead-stock digests
+  return { sent };
+};
+
+export const runScheduledChecks = async () => {
+  const locked = await acquireSchedulerLock("hourly_subscriptions", 50 * 60 * 1000);
+  if (!locked) return;
+
+  await checkSubscriptionExpirations(new Date());
+
+  // Scheduled WhatsApp dead-stock digests
   const waSettings = await NotificationSettingModel.find({
     whatsappEnabled: true,
     whatsappDeadStockEnabled: true,
@@ -68,14 +216,53 @@ export const runScheduledChecks = async () => {
   }
 };
 
-let timer = null;
+const fastTasks = [];
+export const registerFastScheduledTask = (fn) => {
+  if (typeof fn === "function") fastTasks.push(fn);
+};
+
+export const runFastScheduledChecks = async () => {
+  if (!fastTasks.length) return;
+  const locked = await acquireSchedulerLock("fast_5m_checks", 4 * 60 * 1000);
+  if (!locked) return;
+  for (const task of fastTasks) {
+    try {
+      await task(new Date());
+    } catch (e) {
+      console.error("Fast scheduled task failed:", e.message);
+    }
+  }
+};
+
+let hourlyTimer = null;
+let fastTimer = null;
+let bootTimer = null;
+
 export const startScheduler = () => {
-  if (timer) return;
-  // Run hourly (non-blocking)
-  timer = setInterval(() => {
+  if (hourlyTimer) return;
+
+  // Non-blocking boot catch-up check after 15s
+  bootTimer = setTimeout(() => {
+    runScheduledChecks().catch((e) =>
+      console.error("Initial scheduler check failed:", e.message),
+    );
+    runFastScheduledChecks().catch((e) =>
+      console.error("Initial fast scheduler check failed:", e.message),
+    );
+  }, 15_000);
+  bootTimer.unref();
+
+  hourlyTimer = setInterval(() => {
     runScheduledChecks().catch((e) =>
       console.error("Scheduler check failed:", e.message),
     );
   }, 60 * 60 * 1000);
-  timer.unref();
+  hourlyTimer.unref();
+
+  fastTimer = setInterval(() => {
+    runFastScheduledChecks().catch((e) =>
+      console.error("Fast scheduler check failed:", e.message),
+    );
+  }, 5 * 60 * 1000);
+  fastTimer.unref();
 };

@@ -12,6 +12,7 @@ import {
   PurchaseReturnStatusEnum,
   PurchaseStatusEnum,
   StockMovementTypeEnum,
+  SupplierLedgerTypeEnum,
 } from "../../common/enum/index.js";
 import {
   BadRequestException,
@@ -41,6 +42,7 @@ import {
 } from "../../middleware/authorization.middleware.js";
 import { refreshStockSummary } from "../accounting/fefo.service.js";
 import { getTenantSettings } from "../settings/settings.service.js";
+import { appendSupplierLedgerEntry } from "../supplier/supplierLedger.service.js";
 
 export const verifyPurchaseReturnEligibility = async (
   { invoiceNumber, supplierId },
@@ -411,6 +413,24 @@ export const approvePurchaseReturn = async (id, user, ip) => {
 
     claimed.supplierCreditId = credit._id;
     await claimed.save({ session });
+
+    // Record ONCE in SupplierLedgerModel (never double-count linked SupplierCredit!)
+    if (claimed.supplierId && claimed.totalAmountMinor > 0) {
+      await appendSupplierLedgerEntry({
+        session,
+        ownerId: user.ownerId,
+        branchId: claimed.branchId,
+        supplierId: claimed.supplierId,
+        type: SupplierLedgerTypeEnum.PURCHASE_RETURN_APPROVED,
+        deltaMinor: -claimed.totalAmountMinor,
+        sourceType: "purchase_return",
+        sourceId: claimed._id,
+        referenceNumber: claimed.returnNumber,
+        description: `Purchase return ${claimed.returnNumber}: ${claimed.reason}`,
+        occurredAt: claimed.approvedAt || new Date(),
+        performedBy: user._id,
+      });
+    }
 
     await logActivity({
       userId: user._id,

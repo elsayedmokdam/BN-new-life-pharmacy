@@ -1,7 +1,10 @@
 import mongoose from "mongoose";
 import {
   CustomerTypeEnum,
+  DeliveryPersonTypeEnum,
+  DeliveryStatusEnum,
   PaymentMethodEnum,
+  SaleInvoiceTypeEnum,
   SalePaymentStatusEnum,
   SalePaymentSummaryEnum,
   SaleStatusEnum,
@@ -73,7 +76,6 @@ const salesInvoiceSchema = new mongoose.Schema(
       enum: Object.values(SalePaymentSummaryEnum),
       default: SalePaymentSummaryEnum.CASH,
       required: true,
-      immutable: true,
     },
     payments: {
       type: [invoicePaymentLineSchema],
@@ -146,6 +148,78 @@ const salesInvoiceSchema = new mongoose.Schema(
       default: SaleStatusEnum.COMPLETED,
       required: true,
     },
+    invoiceType: {
+      type: String,
+      enum: Object.values(SaleInvoiceTypeEnum),
+      default: SaleInvoiceTypeEnum.IMMEDIATE,
+      required: true,
+    },
+    deliveryStatus: {
+      type: String,
+      enum: [...Object.values(DeliveryStatusEnum), null],
+      default: null,
+    },
+    deliveryAssigneeId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "delivery_personnel",
+      default: null,
+    },
+    deliveryAssigneeSnapshot: {
+      type: new mongoose.Schema(
+        {
+          deliveryPersonId: { type: mongoose.Schema.Types.ObjectId, default: null },
+          type: {
+            type: String,
+            enum: Object.values(DeliveryPersonTypeEnum),
+          },
+          fullName: { type: String, trim: true, maxlength: 120 },
+          phone: { type: String, trim: true, maxlength: 25 },
+          companyName: { type: String, trim: true, maxlength: 140, default: null },
+          vehicleType: { type: String, trim: true, maxlength: 60, default: null },
+          plateNumber: { type: String, trim: true, maxlength: 40, default: null },
+          employeeId: { type: mongoose.Schema.Types.ObjectId, default: null },
+        },
+        { _id: false },
+      ),
+      default: null,
+    },
+    deliveryAddress: { type: String, trim: true, maxlength: 400, default: null },
+    deliveryPhone: { type: String, trim: true, maxlength: 25, default: null },
+    deliveryFeeMinor: {
+      type: Number,
+      default: 0,
+      min: 0,
+      validate: Number.isInteger,
+    },
+    deliveryNotes: { type: String, trim: true, maxlength: 1000, default: null },
+    deliveryTimeline: {
+      type: [
+        new mongoose.Schema(
+          {
+            status: { type: String, required: true },
+            at: { type: Date, default: Date.now, required: true },
+            by: { type: mongoose.Schema.Types.ObjectId, ref: "users", default: null },
+            note: { type: String, trim: true, maxlength: 500, default: null },
+          },
+          { _id: false },
+        ),
+      ],
+      default: [],
+    },
+    deliverySettledAt: { type: Date, default: null },
+    deliveryCancelledAt: { type: Date, default: null },
+    deliveryCancelReason: { type: String, trim: true, maxlength: 1000, default: null },
+    deliveryShortfallAttribution: {
+      type: String,
+      enum: ["customer_unpaid", "rider_shortage", null],
+      default: null,
+    },
+    deliveryRiderShortageMinor: {
+      type: Number,
+      default: 0,
+      min: 0,
+      validate: Number.isInteger,
+    },
     notes: { type: String, trim: true, maxlength: 1000 },
     idempotencyKey: { type: String },
     cashierId: {
@@ -172,6 +246,7 @@ salesInvoiceSchema.index({
 });
 salesInvoiceSchema.index({ ownerId: 1, branchId: 1, soldAt: -1 });
 salesInvoiceSchema.index({ ownerId: 1, cashierId: 1, soldAt: -1 });
+salesInvoiceSchema.index({ ownerId: 1, invoiceType: 1, deliveryStatus: 1, soldAt: -1 });
 salesInvoiceSchema.index({ shiftId: 1, soldAt: -1 });
 salesInvoiceSchema.index(
   { cashierId: 1, idempotencyKey: 1 },

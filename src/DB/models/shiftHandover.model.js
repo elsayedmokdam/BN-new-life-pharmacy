@@ -27,6 +27,7 @@ const shiftHandoverSchema = new mongoose.Schema(
     },
     openingCashMinor: { type: Number, required: true, validate: Number.isInteger },
     cashSalesTotalMinor: { type: Number, default: 0, validate: Number.isInteger },
+    cashCollectionsTotalMinor: { type: Number, default: 0, validate: Number.isInteger },
     cashRefundsTotalMinor: { type: Number, default: 0, validate: Number.isInteger },
     cashExpensesTotalMinor: { type: Number, default: 0, validate: Number.isInteger },
     cashDepositsTotalMinor: { type: Number, default: 0, validate: Number.isInteger },

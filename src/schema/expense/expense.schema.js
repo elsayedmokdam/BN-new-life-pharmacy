@@ -44,7 +44,8 @@ export const createExpenseSchema = (lang) =>
         .preprocess((v) => v === true || v === "true", z.boolean())
         .default(false),
       paymentMethod: f.cashPaymentMethod(lang),
-      description: z.string().trim().min(2).max(1000),
+      description: z.string().trim().max(1000).optional().default(""),
+      otherDescription: z.string().trim().max(1000).optional().default(""),
     }),
     headers: f.header(),
   });
@@ -56,7 +57,8 @@ export const updateExpenseSchema = (lang) =>
       categoryId: f.optionalId(lang),
       amountMinor: f.optionalMinor(lang, { min: 1 }),
       expenseDate: f.optionalDate(lang),
-      description: z.string().trim().min(2).max(1000).optional(),
+      description: z.string().trim().max(1000).optional(),
+      otherDescription: z.string().trim().max(1000).optional(),
     }),
     headers: f.header(),
   });

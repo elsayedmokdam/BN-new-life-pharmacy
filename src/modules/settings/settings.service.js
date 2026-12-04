@@ -5,14 +5,14 @@ import {
 } from "../../DB/models/index.js";
 
 const DEFAULT_EXPENSE_CATEGORIES = [
-  { name: "Rent", nameAr: "الإيجار", isDefault: true },
-  { name: "Salaries", nameAr: "الرواتب", isDefault: true },
-  { name: "Electricity", nameAr: "الكهرباء", isDefault: true },
-  { name: "Water", nameAr: "المياه", isDefault: true },
-  { name: "Internet", nameAr: "الإنترنت", isDefault: true },
-  { name: "Maintenance", nameAr: "الصيانة", isDefault: true },
-  { name: "Operational", nameAr: "مصروفات تشغيلية", isDefault: true },
-  { name: "Other", nameAr: "أخرى", isDefault: true },
+  { name: "Rent", nameAr: "الإيجار", code: "rent", isDefault: true },
+  { name: "Salaries", nameAr: "الرواتب", code: "salaries", isDefault: true },
+  { name: "Electricity", nameAr: "الكهرباء", code: "electricity", isDefault: true },
+  { name: "Water", nameAr: "المياه", code: "water", isDefault: true },
+  { name: "Internet", nameAr: "الإنترنت", code: "internet", isDefault: true },
+  { name: "Maintenance", nameAr: "الصيانة", code: "maintenance", isDefault: true },
+  { name: "Operational", nameAr: "مصروفات تشغيلية", code: "operational", isDefault: true },
+  { name: "Other", nameAr: "أخرى", code: "other", isDefault: true },
 ];
 
 export const getPlatformSettings = async ({ session } = {}) => {

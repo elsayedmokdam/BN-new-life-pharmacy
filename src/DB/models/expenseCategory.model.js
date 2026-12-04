@@ -10,6 +10,7 @@ const expenseCategorySchema = new mongoose.Schema(
     },
     name: { type: String, required: true, trim: true, maxlength: 80 },
     nameAr: { type: String, trim: true, maxlength: 80 },
+    code: { type: String, trim: true, lowercase: true, maxlength: 40, default: null },
     isDefault: { type: Boolean, default: false },
     status: {
       type: String,

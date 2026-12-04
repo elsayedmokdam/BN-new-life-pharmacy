@@ -278,6 +278,8 @@ export const renewSubscription = async (
           expiresAt: newExpiresAt,
           graceEndsAt: newGraceEndsAt,
           suspendedReason: undefined,
+          notifiedExpiringAt: null,
+          sentReminderIntervals: [],
         },
       },
       { new: true, session },

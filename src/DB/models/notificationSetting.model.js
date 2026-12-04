@@ -16,6 +16,9 @@ const notificationSettingSchema = new mongoose.Schema(
     deadStockAlerts: { type: Boolean, default: true },
     handoverDiscrepancyAlerts: { type: Boolean, default: true },
     subscriptionAlerts: { type: Boolean, default: true },
+    shiftLateAlerts: { type: Boolean, default: true },
+    deliveryAlerts: { type: Boolean, default: true },
+    payrollApprovalAlerts: { type: Boolean, default: true },
 
     // WhatsApp Business API integration settings
     whatsappEnabled: { type: Boolean, default: false },

@@ -6,7 +6,9 @@ import {
   PurchaseInvoiceModel,
   SalesInvoiceModel,
   SalesReturnModel,
+  ShiftAttendanceModel,
   ShiftHandoverModel,
+  SupplierLedgerModel,
 } from "../../DB/models/index.js";
 import {
   computeFinancialSummary,
@@ -151,10 +153,16 @@ export const buildReport = async (
       branch: d.branchId?.name ?? "-",
       category: d.categoryId?.name ?? "-",
       categoryAr: d.categoryId?.nameAr ?? d.categoryId?.name ?? "-",
+      expenseGroup: d.expenseGroup ?? "operating",
       employee: d.createdBy?.fullName ?? "-",
       amountMinor: d.amountMinor,
       paidFromDrawer: d.paidFromDrawer,
-      notes: d.description,
+      otherDescription: d.otherDescription || "",
+      notes: d.otherDescription
+        ? d.description && d.description !== d.otherDescription
+          ? `${d.otherDescription} — ${d.description}`
+          : d.otherDescription
+        : d.description,
     }));
   } else if (kind === K.INVENTORY_VALUATION) {
     summary = { ...valuation };
@@ -256,6 +264,101 @@ export const buildReport = async (
       { $sort: { amountMinor: -1 } },
     ]);
     rows = docs;
+  } else if (kind === K.DELIVERY_PERFORMANCE) {
+    const docs = await SalesInvoiceModel.find({
+      ownerId: oid,
+      ...branchMatch,
+      invoiceType: "delivery",
+      ...dateRangeFilter("soldAt", range),
+    })
+      .sort({ soldAt: -1 })
+      .limit(maxRows)
+      .populate("branchId", "name")
+      .lean();
+    rows = docs.map((d) => ({
+      invoiceNumber: d.invoiceNumber,
+      date: fmtDay(d.soldAt),
+      branch: d.branchId?.name ?? "-",
+      assignee: d.deliveryAssigneeSnapshot?.fullName ?? "-",
+      assigneeType: d.deliveryAssigneeSnapshot?.type ?? "-",
+      amountMinor: d.totalMinor,
+      paidMinor: d.paidMinor ?? 0,
+      unpaidMinor: d.unpaidMinor ?? 0,
+      riderShortageMinor: d.deliveryRiderShortageMinor ?? 0,
+      status: d.deliveryStatus ?? d.status,
+    }));
+  } else if (kind === K.SUPPLIER_LEDGER) {
+    const docs = await SupplierLedgerModel.aggregate([
+      {
+        $match: {
+          ownerId: oid,
+          ...branchMatch,
+          ...(q.supplierId ? { supplierId: toObjectId(q.supplierId) } : {}),
+          ...dateRangeFilter("occurredAt", range),
+        },
+      },
+      {
+        $group: {
+          _id: "$supplierId",
+          purchasesMinor: {
+            $sum: { $cond: [{ $gt: ["$deltaMinor", 0] }, "$deltaMinor", 0] },
+          },
+          creditsAndPaymentsMinor: {
+            $sum: {
+              $cond: [{ $lt: ["$deltaMinor", 0] }, { $abs: "$deltaMinor" }, 0],
+            },
+          },
+          netBalanceMinor: { $sum: "$deltaMinor" },
+          entriesCount: { $sum: 1 },
+        },
+      },
+      {
+        $lookup: {
+          from: "suppliers",
+          localField: "_id",
+          foreignField: "_id",
+          as: "s",
+        },
+      },
+      {
+        $project: {
+          supplierId: "$_id",
+          supplier: { $arrayElemAt: ["$s.name", 0] },
+          purchasesMinor: 1,
+          creditsAndPaymentsMinor: 1,
+          netBalanceMinor: 1,
+          entriesCount: 1,
+        },
+      },
+      { $sort: { netBalanceMinor: -1 } },
+    ]);
+    rows = docs;
+  } else if (kind === K.ATTENDANCE) {
+    const filter = {
+      ownerId: oid,
+      ...branchMatch,
+      ...(q.employeeId ? { employeeId: toObjectId(q.employeeId) } : {}),
+    };
+    if (range.from || range.to) {
+      filter.businessDate = {};
+      if (range.from) filter.businessDate.$gte = range.from;
+      if (range.to) filter.businessDate.$lte = range.to;
+    }
+    const docs = await ShiftAttendanceModel.find(filter)
+      .sort({ businessDate: -1, scheduledStartAt: -1 })
+      .limit(maxRows)
+      .populate("branchId", "name")
+      .populate("employeeId", "fullName")
+      .lean();
+    rows = docs.map((d) => ({
+      date: d.businessDate,
+      branch: d.branchId?.name ?? "-",
+      employee: d.employeeId?.fullName ?? "-",
+      schedule: d.scheduleNameSnapshot ?? "-",
+      delayMinutes: d.delayMinutes ?? 0,
+      status: d.status,
+      notes: d.excusedReason ?? "",
+    }));
   }
 
   return {

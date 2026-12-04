@@ -46,6 +46,19 @@ const subscriptionSchema = new mongoose.Schema(
     graceEndsAt: { type: Date, required: true },
     suspendedReason: { type: String, trim: true, maxlength: 500 },
     notifiedExpiringAt: Date,
+    sentReminderIntervals: {
+      type: [
+        new mongoose.Schema(
+          {
+            intervalDays: { type: Number, required: true },
+            forExpiresAt: { type: Date, required: true },
+            sentAt: { type: Date, required: true },
+          },
+          { _id: false },
+        ),
+      ],
+      default: [],
+    },
     ocrUsedThisMonth: { type: Number, default: 0, min: 0 },
     whatsappUsedThisMonth: { type: Number, default: 0, min: 0 },
     quotaPeriodKey: { type: String }, // YYYY-MM

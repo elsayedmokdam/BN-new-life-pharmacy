@@ -214,6 +214,22 @@ export const buildPdf = (r, lang = "ar") =>
         ],
         r.rows,
       );
+    } else if (r.kind === K.EXPENSES) {
+      drawTable(
+        [
+          { label: T("date"), w: 1.4, get: (x) => x.date },
+          { label: T("branch"), w: 1.8, get: (x) => x.branch },
+          {
+            label: T("category"),
+            w: 1.8,
+            get: (x) => (rtl ? x.categoryAr || x.category : x.category),
+          },
+          { label: T("employee"), w: 1.6, get: (x) => x.employee },
+          { label: T("notes"), w: 3.0, get: (x) => x.notes ?? x.otherDescription ?? "" },
+          { label: T("amount"), w: 1.5, get: (x) => money(x.amountMinor), num: true },
+        ],
+        r.rows,
+      );
     } else if (r.kind === K.PROFIT || r.kind === K.BRANCH_COMPARISON) {
       drawTable(
         [

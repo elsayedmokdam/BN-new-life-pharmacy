@@ -1,5 +1,8 @@
 import mongoose from "mongoose";
-import { PaymentMethodEnum } from "../../common/enum/index.js";
+import {
+  PaymentMethodEnum,
+  SalePaymentKindEnum,
+} from "../../common/enum/index.js";
 import { immutableModel } from "./immutable.js";
 
 const salePaymentSchema = new mongoose.Schema(
@@ -36,7 +39,7 @@ const salePaymentSchema = new mongoose.Schema(
     },
     kind: {
       type: String,
-      enum: ["sale", "refund", "customer_collection"],
+      enum: Object.values(SalePaymentKindEnum),
       required: true,
     },
     direction: {

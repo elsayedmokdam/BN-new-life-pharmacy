@@ -10,6 +10,45 @@ export const startOfTodayUtc = (timezone = BUSINESS_TIMEZONE) =>
   DateTime.now().setZone(timezone).startOf("day").toJSDate();
 
 /**
+ * Evaluates near-expiry status across eligible FEFO batches (already sorted by earliest expiry,
+ * active, remainingQuantity > 0, and non-expired).
+ */
+export const evaluateNearExpiry = (
+  eligibleBatches = [],
+  thresholdDays = 90,
+  timezone = BUSINESS_TIMEZONE,
+) => {
+  const safeThreshold = Math.max(1, Number(thresholdDays) || 90);
+  const todayStart = DateTime.now().setZone(timezone || BUSINESS_TIMEZONE).startOf("day");
+
+  const annotated = (eligibleBatches || [])
+    .filter((b) => (b?.remainingQuantity ?? 0) > 0 && b?.expiryDate)
+    .map((b) => {
+      const expDay = DateTime.fromJSDate(new Date(b.expiryDate), {
+        zone: timezone || BUSINESS_TIMEZONE,
+      }).startOf("day");
+      const daysUntilExpiry = Math.max(0, Math.round(expDay.diff(todayStart, "days").days));
+      return {
+        _id: b._id,
+        batchNumber: b.batchNumber,
+        expiryDate: b.expiryDate,
+        remainingQuantity: b.remainingQuantity,
+        daysUntilExpiry,
+        isNearExpiry: daysUntilExpiry > 0 && daysUntilExpiry <= safeThreshold,
+      };
+    });
+
+  const nearest = annotated[0] ?? null;
+  return {
+    nearestEligibleBatch: nearest,
+    daysUntilExpiry: nearest?.daysUntilExpiry ?? null,
+    isNearExpiry: Boolean(nearest?.isNearExpiry),
+    nearExpiryThresholdDays: safeThreshold,
+    eligibleBatches: annotated,
+  };
+};
+
+/**
  * Allocates `requestedQty` across non-expired active batches ordered by earliest expiryDate (FEFO).
  * Atomically decrements each batch inside `session`. Throws 400 if insufficient non-expired stock.
  */

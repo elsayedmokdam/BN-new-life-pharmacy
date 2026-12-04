@@ -5,7 +5,9 @@ import {
   PurchaseStatusEnum,
   RoleEnum,
   StockMovementTypeEnum,
+  SupplierLedgerTypeEnum,
 } from "../../common/enum/index.js";
+import { appendSupplierLedgerEntry } from "../supplier/supplierLedger.service.js";
 import {
   BadRequestException,
   ConflictException,
@@ -561,6 +563,23 @@ export const approvePurchase = async (id, user, ip) => {
       );
     }
 
+    if (claimed.supplierId && claimed.totalMinor > 0) {
+      await appendSupplierLedgerEntry({
+        session,
+        ownerId: user.ownerId,
+        branchId: claimed.branchId,
+        supplierId: claimed.supplierId,
+        type: SupplierLedgerTypeEnum.PURCHASE_APPROVED,
+        deltaMinor: claimed.totalMinor,
+        sourceType: "purchase_invoice",
+        sourceId: claimed._id,
+        referenceNumber: claimed.invoiceNumber,
+        description: `Purchase invoice ${claimed.invoiceNumber}`,
+        occurredAt: claimed.approvedAt || new Date(),
+        performedBy: user._id,
+      });
+    }
+
     await logActivity({
       userId: user._id,
       ownerId: user.ownerId,
@@ -714,6 +733,23 @@ export const cancelPurchase = async (id, { reason }, user, ip) => {
           ],
           { session },
         );
+      }
+
+      if (inv.supplierId && inv.totalMinor > 0) {
+        await appendSupplierLedgerEntry({
+          session,
+          ownerId: user.ownerId,
+          branchId: inv.branchId,
+          supplierId: inv.supplierId,
+          type: SupplierLedgerTypeEnum.PURCHASE_CANCELLED,
+          deltaMinor: -inv.totalMinor,
+          sourceType: "purchase_invoice",
+          sourceId: claimed._id,
+          referenceNumber: `${inv.invoiceNumber}-CANCEL`,
+          description: `Cancelled purchase ${inv.invoiceNumber}: ${reason}`,
+          occurredAt: new Date(),
+          performedBy: user._id,
+        });
       }
     }
 

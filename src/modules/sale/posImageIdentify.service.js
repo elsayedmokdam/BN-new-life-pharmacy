@@ -19,7 +19,10 @@ import {
   TenantMedicineSettingModel,
 } from "../../DB/models/index.js";
 import { assertBranchAccess } from "../../middleware/authorization.middleware.js";
-import { previewFefoBatches } from "../accounting/fefo.service.js";
+import {
+  evaluateNearExpiry,
+  previewFefoBatches,
+} from "../accounting/fefo.service.js";
 import { parseScannedBarcode } from "../medicine/barcode.parser.js";
 import {
   isGeminiVisionConfigured,
@@ -289,6 +292,17 @@ export const identifyMedicineFromPosImage = async (
         med.defaultSellingPriceMinor ||
         0;
 
+      const nearExpiryThreshold =
+        settings.posNearExpiryAlertDays ??
+        (Array.isArray(settings.expiryAlertDays) && settings.expiryAlertDays.length
+          ? Math.max(...settings.expiryAlertDays)
+          : 90);
+      const nearExpiry = evaluateNearExpiry(
+        fefo.eligibleBatches,
+        nearExpiryThreshold,
+        settings.timezone,
+      );
+
       const row = {
         medicineId: med._id,
         brandName: med.brandName,
@@ -309,6 +323,11 @@ export const identifyMedicineFromPosImage = async (
             ? st?.stockStatus ?? "in_stock"
             : "out_of_stock",
         fefoPreview: fefo.previewAllocations,
+        eligibleBatches: nearExpiry.eligibleBatches,
+        nearestEligibleBatch: nearExpiry.nearestEligibleBatch,
+        daysUntilExpiry: nearExpiry.daysUntilExpiry,
+        isNearExpiry: nearExpiry.isNearExpiry,
+        nearExpiryThresholdDays: nearExpiry.nearExpiryThresholdDays,
       };
       if (user.role === RoleEnum.STAFF) {
         // Guarantee BR-06: never expose purchase cost to staff

@@ -236,6 +236,7 @@ export const StockMovementTypeEnum = {
   PURCHASE_CANCEL_OUT: "purchase_cancel_out",
   PURCHASE_RETURN_OUT: "purchase_return_out",
   SALE_OUT: "sale_out",
+  DELIVERY_CANCEL_IN: "delivery_cancel_in",
   RETURN_IN: "return_in",
   RETURN_DAMAGED_LOSS: "return_damaged_loss",
   ADJUSTMENT_IN: "adjustment_in",
@@ -260,10 +261,93 @@ export const CostPolicyEnum = {
 };
 
 // Sales & Returns
+export const SaleInvoiceTypeEnum = {
+  IMMEDIATE: "immediate",
+  DELIVERY: "delivery",
+};
+
+export const DeliveryStatusEnum = {
+  PREPARING: "preparing",
+  OUT_FOR_DELIVERY: "out_for_delivery",
+  DELIVERED_AWAITING_COLLECTION: "delivered_awaiting_collection",
+  RETURNED_AWAITING_RECONCILIATION: "returned_awaiting_reconciliation",
+  COMPLETED: "completed",
+  FAILED: "failed",
+  CANCELLED: "cancelled",
+};
+
+export const DeliveryPersonTypeEnum = {
+  INTERNAL_EMPLOYEE: "internal_employee",
+  EXTERNAL_INDIVIDUAL: "external_individual",
+  EXTERNAL_COMPANY: "external_company",
+};
+
 export const SaleStatusEnum = {
   COMPLETED: "completed",
+  PENDING_DELIVERY: "pending_delivery",
   PARTIALLY_RETURNED: "partially_returned",
   FULLY_RETURNED: "fully_returned",
+  CANCELLED: "cancelled",
+};
+
+export const SalePaymentKindEnum = {
+  SALE: "sale",
+  REFUND: "refund",
+  CUSTOMER_COLLECTION: "customer_collection",
+  DELIVERY_COLLECTION: "delivery_collection",
+};
+
+export const AttendanceStatusEnum = {
+  NOT_STARTED: "not_started",
+  ON_TIME: "on_time",
+  LATE: "late",
+  MISSED: "missed",
+  EXCUSED: "excused",
+};
+
+export const SupplierLedgerTypeEnum = {
+  PURCHASE_APPROVED: "purchase_approved",
+  PURCHASE_CANCELLED: "purchase_cancelled",
+  SUPPLIER_PAYMENT: "supplier_payment",
+  SUPPLIER_PAYMENT_REVERSAL: "supplier_payment_reversal",
+  PURCHASE_RETURN_APPROVED: "purchase_return_approved",
+  CREDIT_ADJUSTMENT: "credit_adjustment",
+};
+
+export const ExpenseGroupEnum = {
+  OPERATING: "operating",
+  EMPLOYEE_COMPENSATION: "employee_compensation",
+  OTHER: "other",
+};
+
+export const ExpenseSourceTypeEnum = {
+  MANUAL: "manual",
+  EMPLOYEE_BONUS: "employee_bonus",
+  EMPLOYEE_SALARY: "employee_salary",
+};
+
+export const SalaryFrequencyEnum = {
+  MONTHLY: "monthly",
+  WEEKLY: "weekly",
+  DAILY: "daily",
+};
+
+export const EmployeeAdjustmentTypeEnum = {
+  BONUS: "bonus",
+  DEDUCTION: "deduction",
+};
+
+export const DeductionTreatmentEnum = {
+  SALARY_OFFSET: "salary_offset",
+  CASH_RECOVERY: "cash_recovery",
+};
+
+export const EmployeeAdjustmentStatusEnum = {
+  PENDING_APPROVAL: "pending_approval",
+  APPROVED: "approved",
+  REJECTED: "rejected",
+  PAID: "paid",
+  REVERSED: "reversed",
 };
 
 export const ReturnConditionEnum = {
@@ -304,7 +388,12 @@ export const CashTransactionTypeEnum = {
   SALE: "sale",
   REFUND: "refund",
   CUSTOMER_COLLECTION: "customer_collection",
+  DELIVERY_COLLECTION: "delivery_collection",
   EXPENSE: "expense",
+  EXPENSE_VOID_REVERSAL: "expense_void_reversal",
+  SUPPLIER_PAYMENT: "supplier_payment",
+  EMPLOYEE_PAYROLL: "employee_payroll",
+  EMPLOYEE_RECOVERY: "employee_recovery",
   DEPOSIT: "deposit",
   WITHDRAWAL: "withdrawal",
 };
@@ -319,6 +408,8 @@ export const FileCategoryEnum = {
   PURCHASE_INVOICE: "purchase_invoice",
   EXPENSE_RECEIPT: "expense_receipt",
   SUBSCRIPTION_VOUCHER: "subscription_voucher",
+  DELIVERY_RECEIPT: "delivery_receipt",
+  SUPPLIER_PAYMENT_RECEIPT: "supplier_payment_receipt",
 };
 
 // Notifications
@@ -328,10 +419,15 @@ export const NotificationTypeEnum = {
   EXPIRED_STOCK: "expired_stock",
   DEAD_STOCK: "dead_stock",
   SHIFT_HANDOVER: "shift_handover",
+  SHIFT_LATE: "shift_late",
   CASH_DISCREPANCY: "cash_discrepancy",
   SUBSCRIPTION_EXPIRING: "subscription_expiring",
   SUBSCRIPTION_UPDATED: "subscription_updated",
   PURCHASE_PENDING_REVIEW: "purchase_pending_review",
+  DELIVERY_PENDING_RECONCILIATION: "delivery_pending_reconciliation",
+  DELIVERY_EXCEPTION: "delivery_exception",
+  EMPLOYEE_ADJUSTMENT_PENDING: "employee_adjustment_pending",
+  EMPLOYEE_ADJUSTMENT_DECIDED: "employee_adjustment_decided",
   SYSTEM: "system",
 };
 
@@ -406,6 +502,22 @@ export const ActivityActionEnum = {
   EXPENSE_CREATED: "expense_created",
   EXPENSE_UPDATED: "expense_updated",
   EXPENSE_DELETED: "expense_deleted",
+  DELIVERY_PERSON_CREATED: "delivery_person_created",
+  DELIVERY_PERSON_UPDATED: "delivery_person_updated",
+  DELIVERY_STATUS_UPDATED: "delivery_status_updated",
+  DELIVERY_CASH_COLLECTED: "delivery_cash_collected",
+  DELIVERY_CANCELLED: "delivery_cancelled",
+  SHIFT_SCHEDULE_CREATED: "shift_schedule_created",
+  SHIFT_SCHEDULE_UPDATED: "shift_schedule_updated",
+  ATTENDANCE_UPDATED: "attendance_updated",
+  SUPPLIER_PAYMENT_RECORDED: "supplier_payment_recorded",
+  SUPPLIER_PAYMENT_REVERSED: "supplier_payment_reversed",
+  EMPLOYEE_SALARY_UPDATED: "employee_salary_updated",
+  EMPLOYEE_ADJUSTMENT_CREATED: "employee_adjustment_created",
+  EMPLOYEE_ADJUSTMENT_APPROVED: "employee_adjustment_approved",
+  EMPLOYEE_ADJUSTMENT_REJECTED: "employee_adjustment_rejected",
+  EMPLOYEE_ADJUSTMENT_REVERSED: "employee_adjustment_reversed",
+  EMPLOYEE_PAYROLL_PAID: "employee_payroll_paid",
   SETTINGS_UPDATED: "settings_updated",
 };
 
@@ -420,4 +532,7 @@ export const ReportKindEnum = {
   RETURNS: "returns",
   BRANCH_COMPARISON: "branch_comparison",
   STAFF_PERFORMANCE: "staff_performance",
+  DELIVERY_PERFORMANCE: "delivery_performance",
+  SUPPLIER_LEDGER: "supplier_ledger",
+  ATTENDANCE: "attendance",
 };
