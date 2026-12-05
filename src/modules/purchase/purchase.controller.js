@@ -41,6 +41,8 @@ import {
   rejectPurchase,
   updatePurchase,
 } from "./purchase.service.js";
+import { buildPurchaseInvoicePdf } from "./purchase.pdf.js";
+import { resolveTenantBranding } from "../settings/branding.service.js";
 
 const router = Router();
 router.use(authentication(), authorization(RoleEnum.OWNER, RoleEnum.STAFF));
@@ -135,6 +137,25 @@ router.get("/supplier-credits", async (req, res) =>
     data: await listSupplierCredits(req.query, req.user),
   }),
 );
+
+router.get("/:id/pdf", validation(purchaseIdSchema), async (req, res) => {
+  const purchase = await getPurchase(req.validated.params.id, req.user);
+  const branding = await resolveTenantBranding(req.user.ownerId, {
+    includeLogoBuffer: true,
+    branch:
+      purchase.branchId && typeof purchase.branchId === "object"
+        ? purchase.branchId
+        : null,
+  });
+  const lang = req.query?.lang === "en" ? "en" : "ar";
+  const buffer = await buildPurchaseInvoicePdf({ purchase, branding, lang });
+  res.setHeader("Content-Type", "application/pdf");
+  res.setHeader(
+    "Content-Disposition",
+    `attachment; filename="${purchase.invoiceNumber || purchase._id}.pdf"`,
+  );
+  return res.send(buffer);
+});
 
 router.get("/:id", validation(purchaseIdSchema), async (req, res) =>
   successResponse({

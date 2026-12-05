@@ -33,8 +33,16 @@ export const computeDailyClosingSummary = ({
     const amt = Math.max(0, Math.trunc(p.amountMinor || 0));
     if (!Object.prototype.hasOwnProperty.call(sales, m)) continue;
     if (p.kind === "sale") sales[m] += amt;
-    else if (p.kind === "customer_collection") collections[m] += amt;
-    else if (p.kind === "refund") refunds[m] += amt;
+    else if (
+      p.kind === "customer_collection" ||
+      p.kind === "delivery_collection"
+    )
+      collections[m] += amt;
+    else if (
+      p.kind === "refund" ||
+      p.kind === "delivery_collection_reversal"
+    )
+      refunds[m] += amt;
   }
 
   const netCashMinor = sales.cash + collections.cash - refunds.cash;

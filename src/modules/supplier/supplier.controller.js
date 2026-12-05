@@ -22,7 +22,7 @@ import {
   supplierLedgerSchema,
   supplierStatementPdfSchema,
 } from "../../schema/supplier/supplierLedger.schema.js";
-import { getTenantSettings } from "../settings/settings.service.js";
+import { resolveTenantBranding } from "../settings/branding.service.js";
 import {
   createSupplier,
   listSuppliers,
@@ -171,10 +171,12 @@ router.get(
       },
       req.user,
     );
-    const settings = await getTenantSettings(req.user.ownerId);
+    const branding = await resolveTenantBranding(req.user.ownerId, {
+      includeLogoBuffer: true,
+    });
     const buffer = await buildSupplierStatementPdf({
       ledger,
-      settings,
+      settings: branding,
       user: req.user,
       lang: req.validated.query?.lang ?? "ar",
       from: req.validated.query?.from ?? null,

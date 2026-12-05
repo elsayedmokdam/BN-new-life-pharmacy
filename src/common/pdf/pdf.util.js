@@ -100,3 +100,103 @@ export const createBilingualPdf = ({
 
 export const formatPdfDate = (d) =>
   d ? new Date(d).toISOString().slice(0, 10) : "—";
+
+/**
+ * Draws a crisp, RTL/LTR-aware branded document header with optional aspect-preserved logo.
+ * Never distorts layout or throws if logoBuffer is missing or invalid.
+ * Returns the next Y coordinate below the header.
+ */
+export const drawBrandedPdfHeader = ({
+  doc,
+  branding = {},
+  title,
+  subtitle = "",
+  rtl = true,
+  L,
+  W,
+  y = 32,
+  fit,
+  drawText,
+}) => {
+  const align = rtl ? "right" : "left";
+  const displayName =
+    branding?.displayName || branding?.businessName || "New Life Pharmacy";
+  const commercialName =
+    branding?.commercialName && branding.commercialName !== displayName
+      ? branding.commercialName
+      : null;
+  const branchName = branding?.branch?.name || null;
+  const contactParts = [
+    branding?.effectivePhone || branding?.primaryPhone,
+    branding?.effectiveAddress || branding?.address,
+  ].filter(Boolean);
+  const regParts = [
+    branding?.taxRegistrationNumber
+      ? `${rtl ? "ض.ر" : "TRN"}: ${branding.taxRegistrationNumber}`
+      : null,
+    branding?.commercialRegistrationNumber
+      ? `${rtl ? "س.ت" : "CR"}: ${branding.commercialRegistrationNumber}`
+      : null,
+  ].filter(Boolean);
+
+  const hasLogo = Buffer.isBuffer(branding?.logoBuffer) && branding.logoBuffer.length > 0;
+  const logoBox = 44;
+  const pad = 12;
+  const bandHeight = commercialName || contactParts.length || regParts.length ? 76 : 60;
+
+  doc.rect(L, y, W, bandHeight).fill(PDF_PRIMARY);
+
+  let textX = L + pad;
+  let textW = W - pad * 2;
+
+  if (hasLogo) {
+    const logoX = rtl ? L + W - pad - logoBox : L + pad;
+    const logoY = y + Math.round((bandHeight - logoBox) / 2);
+    try {
+      doc
+        .save()
+        .roundedRect(logoX - 2, logoY - 2, logoBox + 4, logoBox + 4, 6)
+        .fill("#FFFFFF")
+        .restore();
+      doc.image(branding.logoBuffer, logoX, logoY, {
+        fit: [logoBox, logoBox],
+        align: "center",
+        valign: "center",
+      });
+      if (rtl) {
+        textW = W - pad * 2 - logoBox - 12;
+      } else {
+        textX = L + pad + logoBox + 12;
+        textW = W - pad * 2 - logoBox - 12;
+      }
+    } catch {
+      // Graceful fallback to clean text header if image decode fails
+    }
+  }
+
+  let cy = y + 9;
+  doc.fillColor("#FFFFFF").font("B").fontSize(14);
+  const headerLine = branchName ? `${displayName} — ${branchName}` : displayName;
+  drawText(fit(headerLine, textW), textX, cy, { width: textW, align });
+  cy += 19;
+
+  doc.font("B").fontSize(10.5).fillColor("#E2F8F5");
+  drawText(fit(title, textW), textX, cy, { width: textW, align });
+  cy += 15;
+
+  const metaLine = [commercialName, ...contactParts, ...regParts]
+    .filter(Boolean)
+    .join("  |  ");
+  if (metaLine) {
+    doc.font("R").fontSize(8).fillColor("#CCFBF1");
+    drawText(fit(metaLine, textW), textX, cy, { width: textW, align });
+    cy += 12;
+  }
+
+  if (subtitle) {
+    doc.font("R").fontSize(8).fillColor("#E2F8F5");
+    drawText(fit(subtitle, textW), textX, cy, { width: textW, align });
+  }
+
+  return y + bandHeight + 12;
+};

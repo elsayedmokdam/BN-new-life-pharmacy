@@ -125,7 +125,7 @@ export const buildDailyClosingData = async (
         soldAt: { $gte: start, $lte: end },
       })
         .select(
-          "totalMinor paymentMethod unpaidMinor creditAppliedMinor",
+          "totalMinor paymentMethod unpaidMinor creditAppliedMinor status invoiceType",
         )
         .lean(),
       CashTransactionModel.find({
@@ -180,8 +180,11 @@ export const buildDailyClosingData = async (
   let customerCreditAppliedMinor = 0;
 
   for (const inv of invoices) {
+    if (inv.status === "cancelled") continue;
     totalSalesInvoicedMinor += inv.totalMinor ?? 0;
-    unpaidTransferredToCustomerMinor += inv.unpaidMinor ?? 0;
+    if (inv.status !== "pending_delivery") {
+      unpaidTransferredToCustomerMinor += inv.unpaidMinor ?? 0;
+    }
     customerCreditAppliedMinor += inv.creditAppliedMinor ?? 0;
     if (inv.paymentMethod === SalePaymentSummaryEnum.MIXED) {
       mixedSalesCount++;

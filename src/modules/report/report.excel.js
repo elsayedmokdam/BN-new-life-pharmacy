@@ -19,7 +19,9 @@ const styleHeader = (row) => {
 
 export const buildExcel = async (r, lang = "ar") => {
   const wb = new ExcelJS.Workbook();
-  wb.creator = r.businessName;
+  const b = r.branding ?? {};
+  const displayName = b.displayName || r.businessName || "New Life Pharmacy";
+  wb.creator = displayName;
   wb.created = new Date(r.generatedAt);
   const rtl = lang === "ar";
 
@@ -27,8 +29,24 @@ export const buildExcel = async (r, lang = "ar") => {
   const ws = wb.addWorksheet(tt(lang, "summary"), {
     views: [{ rightToLeft: rtl }],
   });
-  ws.columns = [{ width: 42 }, { width: 24 }];
-  ws.addRow([r.businessName]).font = { bold: true, size: 16 };
+  ws.getColumn(1).width = 42;
+  ws.getColumn(2).width = 28;
+
+  const titleRow = b.branch?.name ? `${displayName} — ${b.branch.name}` : displayName;
+  ws.addRow([titleRow]).font = { bold: true, size: 16 };
+  if (b.commercialName && b.commercialName !== displayName) {
+    ws.addRow([b.commercialName]).font = { italic: true, size: 11 };
+  }
+  const contactLine = [
+    b.effectivePhone || b.primaryPhone,
+    b.effectiveAddress || b.address,
+    b.taxRegistrationNumber ? `TRN: ${b.taxRegistrationNumber}` : null,
+  ]
+    .filter(Boolean)
+    .join(" | ");
+  if (contactLine) {
+    ws.addRow([contactLine]).font = { size: 10, color: { argb: "FF64748B" } };
+  }
   ws.addRow([tt(lang, r.kind)]).font = { bold: true, size: 13 };
   if (r.period?.from) {
     ws.addRow([tt(lang, "from"), r.period.from]);
@@ -36,6 +54,21 @@ export const buildExcel = async (r, lang = "ar") => {
   }
   ws.addRow([tt(lang, "generatedAt"), r.generatedAt.slice(0, 16).replace("T", " ")]);
   ws.addRow([]);
+
+  if (Buffer.isBuffer(b.logoBuffer) && b.logoBuffer.length > 0 && b.logoExt) {
+    try {
+      const imageId = wb.addImage({
+        buffer: b.logoBuffer,
+        extension: b.logoExt === "png" ? "png" : "jpeg",
+      });
+      ws.addImage(imageId, {
+        tl: { col: 2, row: 0 },
+        ext: { width: 64, height: 64 },
+      });
+    } catch {
+      /* fallback cleanly if logo buffer cannot be embedded */
+    }
+  }
 
   const s = r.summary ?? {};
   const summaryKeys = [

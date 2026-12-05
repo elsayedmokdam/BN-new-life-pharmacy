@@ -16,7 +16,7 @@ import {
   rejectOrReverseAdjustmentSchema,
   upsertSalarySchema,
 } from "../../schema/payroll/payroll.schema.js";
-import { getTenantSettings } from "../settings/settings.service.js";
+import { resolveTenantBranding } from "../settings/branding.service.js";
 import { buildEmployeeStatementPdf } from "./employeeStatement.pdf.js";
 import {
   approveEmployeeAdjustment,
@@ -81,10 +81,12 @@ router.get(
       req.validated.query,
       req.user,
     );
-    const settings = await getTenantSettings(req.user.ownerId);
+    const branding = await resolveTenantBranding(req.user.ownerId, {
+      includeLogoBuffer: true,
+    });
     const buffer = await buildEmployeeStatementPdf({
       statement,
-      settings,
+      settings: branding,
       user: req.user,
       lang: req.validated.query?.lang ?? "ar",
       from: req.validated.query?.from ?? null,

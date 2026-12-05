@@ -23,7 +23,7 @@ import {
   submitDailyClosing,
 } from "./dailyClosing.service.js";
 import { buildDailyClosingPdf } from "../sale/invoice.pdf.js";
-import { getTenantSettings } from "../settings/settings.service.js";
+import { resolveTenantBranding } from "../settings/branding.service.js";
 
 const router = Router();
 router.use(authentication(), authorization(RoleEnum.OWNER, RoleEnum.STAFF));
@@ -74,9 +74,15 @@ router.get(
   validation(dailyClosingIdSchema),
   async (req, res) => {
     const closing = await getDailyClosing(req.validated.params.id, req.user);
-    const settings = await getTenantSettings(req.user.ownerId);
+    const branding = await resolveTenantBranding(req.user.ownerId, {
+      includeLogoBuffer: true,
+      branch:
+        closing.branchId && typeof closing.branchId === "object"
+          ? closing.branchId
+          : null,
+    });
     const lang = req.validated.query?.lang ?? "ar";
-    const buffer = await buildDailyClosingPdf(closing, settings, lang);
+    const buffer = await buildDailyClosingPdf(closing, branding, lang);
     res.setHeader("Content-Type", "application/pdf");
     res.setHeader(
       "Content-Disposition",

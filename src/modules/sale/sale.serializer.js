@@ -39,6 +39,30 @@ export const serializeSale = (sale, items = [], role) => {
     status: sale.status,
     invoiceType: sale.invoiceType ?? "immediate",
     deliveryStatus: sale.deliveryStatus ?? null,
+    collectionStatus:
+      sale.collectionStatus ??
+      (sale.invoiceType === "delivery"
+        ? (sale.unpaidMinor ?? 0) === 0 &&
+          (sale.deliveryStatus === "completed" ||
+            sale.deliveryStatus === "cancelled" ||
+            sale.deliveryStatus === "returned" ||
+            sale.status === "completed" ||
+            sale.status === "fully_returned")
+          ? "fully_collected"
+          : (sale.deliveryRiderShortageMinor ?? 0) > 0
+            ? "reconciliation_required"
+            : (sale.paidMinor ?? 0) > 0 && (sale.unpaidMinor ?? 0) > 0
+              ? "partially_collected"
+              : "pending_collection"
+        : null),
+    stockDeducted: sale.stockDeducted ?? true,
+    stockDeductedAt: sale.stockDeductedAt ?? sale.soldAt ?? null,
+    dispatchedAt: sale.dispatchedAt ?? null,
+    dispatchedBy: sale.dispatchedBy?.fullName
+      ? { _id: sale.dispatchedBy._id, fullName: sale.dispatchedBy.fullName }
+      : (sale.dispatchedBy ?? null),
+    returnedValueMinor: sale.returnedValueMinor ?? 0,
+    settledUnpaidDebtMinor: sale.settledUnpaidDebtMinor ?? 0,
     deliveryAssigneeId: sale.deliveryAssigneeId ?? null,
     deliveryAssignee: sale.deliveryAssigneeSnapshot ?? null,
     deliveryAddress: sale.deliveryAddress ?? null,

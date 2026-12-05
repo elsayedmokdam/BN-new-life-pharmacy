@@ -107,15 +107,19 @@ export const checkSubscriptionExpirations = async (now = new Date()) => {
     scope: "tenant",
     ownerId: { $in: ownerIds },
   })
-    .select("ownerId timezone")
+    .select("ownerId timezone businessName")
     .lean();
   const tzMap = new Map(
     tenantSettings.map((s) => [String(s.ownerId), s.timezone || BUSINESS_TIMEZONE]),
+  );
+  const nameMap = new Map(
+    tenantSettings.map((s) => [String(s.ownerId), s.businessName?.trim() || ""]),
   );
 
   let sent = 0;
   for (const sub of candidates) {
     const tz = tzMap.get(String(sub.ownerId)) || BUSINESS_TIMEZONE;
+    const pharmacyName = nameMap.get(String(sub.ownerId)) || "";
     const remainingDays = computeRemainingSubscriptionDays(sub.expiresAt, tz, now);
     const intervalDays = resolveSubscriptionReminderInterval(
       remainingDays,
@@ -166,13 +170,14 @@ export const checkSubscriptionExpirations = async (now = new Date()) => {
       type: NotificationTypeEnum.SUBSCRIPTION_EXPIRING,
       preferenceKey: "subscriptionAlerts",
       alertKey,
-      title: `Subscription Expiring in ${remainingDays} Day(s) — ${planName}`,
-      titleAr: `تنبيه: اشتراكك (${planName}) ينتهي خلال ${remainingDays} يوم`,
-      message: `Your "${planName}" subscription expires on ${expDateStr} (${remainingDays} day(s) remaining). Please contact Platform Administration to renew your subscription before service interruption.`,
-      messageAr: `اشتراكك في باقة "${planName}" ينتهي بتاريخ ${expDateStr} (المتبقي ${remainingDays} يوم). يرجى التواصل مع إدارة المنصة لتجديد الاشتراك قبل توقف الخدمة.`,
+      title: `${pharmacyName ? `[${pharmacyName}] ` : ""}Subscription Expiring in ${remainingDays} Day(s) — ${planName}`,
+      titleAr: `${pharmacyName ? `[${pharmacyName}] ` : ""}تنبيه: اشتراكك (${planName}) ينتهي خلال ${remainingDays} يوم`,
+      message: `${pharmacyName ? `${pharmacyName}: ` : ""}Your "${planName}" subscription expires on ${expDateStr} (${remainingDays} day(s) remaining). Please contact Platform Administration to renew your subscription before service interruption.`,
+      messageAr: `${pharmacyName ? `${pharmacyName}: ` : ""}اشتراكك في باقة "${planName}" ينتهي بتاريخ ${expDateStr} (المتبقي ${remainingDays} يوم). يرجى التواصل مع إدارة المنصة لتجديد الاشتراك قبل توقف الخدمة.`,
       severity,
       actionUrl: "/owner/subscription",
       metadata: {
+        pharmacyName,
         planName,
         expirationDate: expDateStr,
         remainingDays,

@@ -2,6 +2,7 @@ import { z } from "zod";
 import { generalValidationFields as f } from "../../common/validation.js";
 import {
   CustomerTypeEnum,
+  DeliveryCollectionStatusEnum,
   DeliveryStatusEnum,
   ReturnConditionEnum,
   SaleInvoiceTypeEnum,
@@ -79,6 +80,7 @@ export const createSaleSchema = (lang) =>
       invoiceType: z
         .enum(Object.values(SaleInvoiceTypeEnum))
         .default(SaleInvoiceTypeEnum.IMMEDIATE),
+      dispatchNow: z.boolean().optional().default(false),
       deliveryAssigneeId: f.optionalId(lang),
       deliveryAddress: f.optionalText(400),
       deliveryPhone: f.optionalPhone(lang),
@@ -86,6 +88,48 @@ export const createSaleSchema = (lang) =>
       deliveryNotes: f.optionalText(1000),
       notes: f.optionalText(1000),
       idempotencyKey: f.optionalText(64),
+    }).superRefine((body, ctx) => {
+      if (body.invoiceType !== SaleInvoiceTypeEnum.DELIVERY) return;
+      if (Array.isArray(body.payments) && body.payments.length > 0) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["payments"],
+          message:
+            "Delivery invoices cannot accept upfront payments at creation; record payment via Pending Delivery Invoices reconciliation",
+        });
+      }
+      if ((body.cashReceivedMinor ?? 0) > 0) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["cashReceivedMinor"],
+          message:
+            "Delivery invoices cannot record upfront cash received at creation",
+        });
+      }
+      if (body.applyCustomerCredit) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["applyCustomerCredit"],
+          message:
+            "Delivery invoices cannot apply customer account credit at creation",
+        });
+      }
+      if (body.transferOverpaymentToCredit) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["transferOverpaymentToCredit"],
+          message:
+            "Delivery invoices cannot transfer overpayment to credit at creation",
+        });
+      }
+      if (body.allowPartialPayment) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["allowPartialPayment"],
+          message:
+            "Delivery invoices remain pending courier collection; immediate partial settlement is not allowed at creation",
+        });
+      }
     }),
     headers: f.header(),
   });
@@ -130,6 +174,7 @@ export const listSalesSchema = (lang) =>
       status: z.enum(Object.values(SaleStatusEnum)).optional(),
       invoiceType: z.enum(Object.values(SaleInvoiceTypeEnum)).optional(),
       deliveryStatus: z.enum(Object.values(DeliveryStatusEnum)).optional(),
+      collectionStatus: z.enum(Object.values(DeliveryCollectionStatusEnum)).optional(),
       from: f.optionalDate(lang),
       to: f.optionalDate(lang),
     }),

@@ -53,9 +53,32 @@ const deliveryCollectionSchema = new mongoose.Schema(
       min: 0,
       validate: Number.isInteger,
     },
+    entryType: {
+      type: String,
+      enum: ["collection", "reversal", "adjustment"],
+      default: "collection",
+      required: true,
+    },
+    reversesCollectionId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "delivery_collections",
+      default: null,
+    },
+    remainingBeforeMinor: {
+      type: Number,
+      default: 0,
+      min: 0,
+      validate: Number.isInteger,
+    },
     collectedAmountMinor: {
       type: Number,
       required: true,
+      min: 0,
+      validate: Number.isInteger,
+    },
+    remainingAfterMinor: {
+      type: Number,
+      default: 0,
       min: 0,
       validate: Number.isInteger,
     },
@@ -71,6 +94,11 @@ const deliveryCollectionSchema = new mongoose.Schema(
       min: 0,
       validate: Number.isInteger,
     },
+    shortfallResolution: {
+      type: String,
+      enum: ["keep_pending", "customer_unpaid", "rider_shortage", null],
+      default: null,
+    },
     shortfallAttribution: {
       type: String,
       enum: ["customer_unpaid", "rider_shortage", null],
@@ -80,6 +108,11 @@ const deliveryCollectionSchema = new mongoose.Schema(
       type: String,
       trim: true,
       maxlength: 1000,
+      default: null,
+    },
+    overCollectionApprovedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "users",
       default: null,
     },
     paymentMethod: {
@@ -99,6 +132,7 @@ const deliveryCollectionSchema = new mongoose.Schema(
       ref: "users",
       required: true,
     },
+    collectedAt: { type: Date, default: Date.now, required: true },
     reconciledAt: { type: Date, default: Date.now, required: true },
     idempotencyKey: { type: String, default: null },
   },
@@ -117,6 +151,13 @@ deliveryCollectionSchema.index({
   deliveryAssigneeId: 1,
   reconciledAt: -1,
 });
+deliveryCollectionSchema.index(
+  { ownerId: 1, reversesCollectionId: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { reversesCollectionId: { $type: "objectId" } },
+  },
+);
 deliveryCollectionSchema.index(
   { reconciledBy: 1, idempotencyKey: 1 },
   {

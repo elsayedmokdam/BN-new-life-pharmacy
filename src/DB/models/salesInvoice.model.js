@@ -1,6 +1,7 @@
 import mongoose from "mongoose";
 import {
   CustomerTypeEnum,
+  DeliveryCollectionStatusEnum,
   DeliveryPersonTypeEnum,
   DeliveryStatusEnum,
   PaymentMethodEnum,
@@ -159,6 +160,31 @@ const salesInvoiceSchema = new mongoose.Schema(
       enum: [...Object.values(DeliveryStatusEnum), null],
       default: null,
     },
+    collectionStatus: {
+      type: String,
+      enum: [...Object.values(DeliveryCollectionStatusEnum), null],
+      default: null,
+    },
+    stockDeducted: { type: Boolean, default: true },
+    stockDeductedAt: { type: Date, default: null },
+    dispatchedAt: { type: Date, default: null },
+    dispatchedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "users",
+      default: null,
+    },
+    returnedValueMinor: {
+      type: Number,
+      default: 0,
+      min: 0,
+      validate: Number.isInteger,
+    },
+    settledUnpaidDebtMinor: {
+      type: Number,
+      default: 0,
+      min: 0,
+      validate: Number.isInteger,
+    },
     deliveryAssigneeId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "delivery_personnel",
@@ -247,6 +273,8 @@ salesInvoiceSchema.index({
 salesInvoiceSchema.index({ ownerId: 1, branchId: 1, soldAt: -1 });
 salesInvoiceSchema.index({ ownerId: 1, cashierId: 1, soldAt: -1 });
 salesInvoiceSchema.index({ ownerId: 1, invoiceType: 1, deliveryStatus: 1, soldAt: -1 });
+salesInvoiceSchema.index({ ownerId: 1, invoiceType: 1, collectionStatus: 1, soldAt: -1 });
+salesInvoiceSchema.index({ ownerId: 1, invoiceType: 1, branchId: 1, collectionStatus: 1, soldAt: -1 });
 salesInvoiceSchema.index({ shiftId: 1, soldAt: -1 });
 salesInvoiceSchema.index(
   { cashierId: 1, idempotencyKey: 1 },

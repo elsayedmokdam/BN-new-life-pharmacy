@@ -1,6 +1,7 @@
 import {
   CustomerLedgerModel,
   DailyClosingModel,
+  DeliveryCollectionModel,
   PurchaseInvoiceModel,
   PurchaseReturnModel,
   SalePaymentModel,
@@ -59,6 +60,13 @@ export function buildTransactionStatusDescriptor({
         model: SalePaymentModel,
         filter: { ownerId, recordedBy: userId, idempotencyKey: key },
         select: "_id amountMinor paymentMethod recordedAt createdAt",
+        referenceField: null,
+      };
+    case "delivery_collection":
+      return {
+        model: DeliveryCollectionModel,
+        filter: { ownerId, reconciledBy: userId, idempotencyKey: key },
+        select: "_id salesInvoiceId collectedAmountMinor paymentMethod reconciledAt createdAt",
         referenceField: null,
       };
     case "customer_adjustment":

@@ -269,11 +269,22 @@ export const SaleInvoiceTypeEnum = {
 export const DeliveryStatusEnum = {
   PREPARING: "preparing",
   OUT_FOR_DELIVERY: "out_for_delivery",
+  DELIVERED: "delivered",
+  FAILED: "failed",
+  PARTIALLY_RETURNED: "partially_returned",
+  RETURNED: "returned",
+  // Legacy backward-compatible statuses retained for reading older historical records
   DELIVERED_AWAITING_COLLECTION: "delivered_awaiting_collection",
   RETURNED_AWAITING_RECONCILIATION: "returned_awaiting_reconciliation",
   COMPLETED: "completed",
-  FAILED: "failed",
   CANCELLED: "cancelled",
+};
+
+export const DeliveryCollectionStatusEnum = {
+  PENDING_COLLECTION: "pending_collection",
+  PARTIALLY_COLLECTED: "partially_collected",
+  FULLY_COLLECTED: "fully_collected",
+  RECONCILIATION_REQUIRED: "reconciliation_required",
 };
 
 export const DeliveryPersonTypeEnum = {
@@ -295,6 +306,7 @@ export const SalePaymentKindEnum = {
   REFUND: "refund",
   CUSTOMER_COLLECTION: "customer_collection",
   DELIVERY_COLLECTION: "delivery_collection",
+  DELIVERY_COLLECTION_REVERSAL: "delivery_collection_reversal",
 };
 
 export const AttendanceStatusEnum = {
@@ -389,6 +401,7 @@ export const CashTransactionTypeEnum = {
   REFUND: "refund",
   CUSTOMER_COLLECTION: "customer_collection",
   DELIVERY_COLLECTION: "delivery_collection",
+  DELIVERY_COLLECTION_REVERSAL: "delivery_collection_reversal",
   EXPENSE: "expense",
   EXPENSE_VOID_REVERSAL: "expense_void_reversal",
   SUPPLIER_PAYMENT: "supplier_payment",
@@ -410,6 +423,7 @@ export const FileCategoryEnum = {
   SUBSCRIPTION_VOUCHER: "subscription_voucher",
   DELIVERY_RECEIPT: "delivery_receipt",
   SUPPLIER_PAYMENT_RECEIPT: "supplier_payment_receipt",
+  PHARMACY_LOGO: "pharmacy_logo",
 };
 
 // Notifications
@@ -504,8 +518,12 @@ export const ActivityActionEnum = {
   EXPENSE_DELETED: "expense_deleted",
   DELIVERY_PERSON_CREATED: "delivery_person_created",
   DELIVERY_PERSON_UPDATED: "delivery_person_updated",
+  DELIVERY_DISPATCHED: "delivery_dispatched",
   DELIVERY_STATUS_UPDATED: "delivery_status_updated",
   DELIVERY_CASH_COLLECTED: "delivery_cash_collected",
+  DELIVERY_COLLECTION_REVERSED: "delivery_collection_reversed",
+  DELIVERY_OVERCOLLECTION_APPROVED: "delivery_overcollection_approved",
+  DELIVERY_FAILED_RETURNED: "delivery_failed_returned",
   DELIVERY_CANCELLED: "delivery_cancelled",
   SHIFT_SCHEDULE_CREATED: "shift_schedule_created",
   SHIFT_SCHEDULE_UPDATED: "shift_schedule_updated",
@@ -518,6 +536,8 @@ export const ActivityActionEnum = {
   EMPLOYEE_ADJUSTMENT_REJECTED: "employee_adjustment_rejected",
   EMPLOYEE_ADJUSTMENT_REVERSED: "employee_adjustment_reversed",
   EMPLOYEE_PAYROLL_PAID: "employee_payroll_paid",
+  PHARMACY_PROFILE_UPDATED: "pharmacy_profile_updated",
+  PHARMACY_LOGO_UPDATED: "pharmacy_logo_updated",
   SETTINGS_UPDATED: "settings_updated",
 };
 

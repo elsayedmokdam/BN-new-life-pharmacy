@@ -2,19 +2,129 @@ import { z } from "zod";
 import { generalValidationFields as f } from "../../common/validation.js";
 import { LocaleCodeEnum, ThemeEnum } from "../../common/enum/index.js";
 
+const optionalUrl = () =>
+  z
+    .string()
+    .trim()
+    .max(200)
+    .refine(
+      (v) => v === "" || /^https?:\/\/[^\s/$.?#].[^\s]*$/i.test(v),
+      "Must be a valid http:// or https:// URL",
+    )
+    .transform((v) => (v === "" ? null : v))
+    .nullable()
+    .optional();
+
+const optionalNullableText = (max) =>
+  z
+    .string()
+    .trim()
+    .max(max)
+    .transform((v) => (v === "" ? null : v))
+    .nullable()
+    .optional();
+
+const optionalNullableEmail = () =>
+  z
+    .string()
+    .trim()
+    .max(120)
+    .refine(
+      (v) => v === "" || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v),
+      "Invalid email address",
+    )
+    .transform((v) => (v === "" ? null : v.toLowerCase()))
+    .nullable()
+    .optional();
+
+const optionalNullablePhone = () =>
+  z
+    .string()
+    .trim()
+    .max(30)
+    .refine(
+      (v) => v === "" || /^[+\d][\d\s\-()]{5,24}$/.test(v),
+      "Invalid phone number",
+    )
+    .transform((v) => (v === "" ? null : v))
+    .nullable()
+    .optional();
+
+const socialLinksSchema = z
+  .strictObject({
+    facebook: optionalUrl(),
+    instagram: optionalUrl(),
+    whatsapp: optionalNullablePhone(),
+  })
+  .optional();
+
+export const updatePharmacyProfileSchema = (lang) =>
+  z.object({
+    body: z
+      .strictObject({
+        displayName: z
+          .string()
+          .trim()
+          .min(2, "Pharmacy display name must be at least 2 characters")
+          .max(120)
+          .optional(),
+        businessName: z
+          .string()
+          .trim()
+          .min(2, "Pharmacy display name must be at least 2 characters")
+          .max(120)
+          .optional(),
+        commercialName: optionalNullableText(140),
+        primaryPhone: optionalNullablePhone(),
+        businessPhone: optionalNullablePhone(),
+        alternativePhone: optionalNullablePhone(),
+        email: optionalNullableEmail(),
+        businessEmail: optionalNullableEmail(),
+        address: optionalNullableText(300),
+        businessAddress: optionalNullableText(300),
+        taxRegistrationNumber: optionalNullableText(60),
+        commercialRegistrationNumber: optionalNullableText(60),
+        website: optionalUrl(),
+        socialLinks: socialLinksSchema,
+        receiptHeader: optionalNullableText(300),
+        receiptFooter: optionalNullableText(300),
+        additionalNotes: optionalNullableText(1000),
+      })
+      .refine(
+        (b) => {
+          const name = (b.displayName ?? b.businessName ?? "").trim();
+          return name.length >= 2;
+        },
+        {
+          message: "Pharmacy display name is required (min 2 characters)",
+          path: ["displayName"],
+        },
+      ),
+    headers: f.header(),
+  });
+
 export const updateBusinessSettingsSchema = (lang) =>
   z.object({
     body: z.strictObject({
       businessName: f.name(lang).optional(),
-      businessPhone: f.optionalPhone(lang),
-      businessAddress: f.optionalText(300),
+      displayName: f.name(lang).optional(),
+      commercialName: optionalNullableText(140),
+      businessPhone: optionalNullablePhone(),
+      alternativePhone: optionalNullablePhone(),
+      businessEmail: optionalNullableEmail(),
+      businessAddress: optionalNullableText(300),
+      taxRegistrationNumber: optionalNullableText(60),
+      commercialRegistrationNumber: optionalNullableText(60),
+      website: optionalUrl(),
+      socialLinks: socialLinksSchema,
+      additionalNotes: optionalNullableText(1000),
       currency: z.string().trim().min(3).max(10).optional(),
       timezone: z.string().trim().min(3).max(60).optional(),
       weekStartDay: z.coerce.number().int().min(0).max(6).optional(),
       defaultLanguage: z.enum(Object.values(LocaleCodeEnum)).optional(),
       defaultTheme: z.enum(Object.values(ThemeEnum)).optional(),
-      receiptHeader: f.optionalText(300),
-      receiptFooter: f.optionalText(300),
+      receiptHeader: optionalNullableText(300),
+      receiptFooter: optionalNullableText(300),
       shiftLateGraceMinutes: z.coerce.number().int().min(0).max(120).optional(),
     }),
     headers: f.header(),

@@ -4,6 +4,7 @@ import {
   CashDirectionEnum,
   CashTransactionTypeEnum,
   DeductionTreatmentEnum,
+  DeliveryCollectionStatusEnum,
   DeliveryStatusEnum,
   EmployeeAdjustmentStatusEnum,
   EmployeeAdjustmentTypeEnum,
@@ -38,8 +39,15 @@ const LOSS_ADJUSTMENT_TYPES = [
 const OPEN_DELIVERY_STATUSES = [
   DeliveryStatusEnum.PREPARING,
   DeliveryStatusEnum.OUT_FOR_DELIVERY,
+  DeliveryStatusEnum.DELIVERED,
   DeliveryStatusEnum.DELIVERED_AWAITING_COLLECTION,
   DeliveryStatusEnum.RETURNED_AWAITING_RECONCILIATION,
+];
+
+const OPEN_COLLECTION_STATUSES = [
+  DeliveryCollectionStatusEnum.PENDING_COLLECTION,
+  DeliveryCollectionStatusEnum.PARTIALLY_COLLECTED,
+  DeliveryCollectionStatusEnum.RECONCILIATION_REQUIRED,
 ];
 
 const dateFilter = (field, fromDate, toDate) => {
@@ -327,14 +335,20 @@ export const computeFinancialSummary = async ({
         },
       },
     ]),
-    // Point-in-time Pending Delivery Collections
+    // Point-in-time Pending Delivery Collections (strictly based on open collectionStatus)
     SalesInvoiceModel.aggregate([
       {
         $match: {
           ownerId: oid,
           ...branchMatch,
           invoiceType: SaleInvoiceTypeEnum.DELIVERY,
-          deliveryStatus: { $in: OPEN_DELIVERY_STATUSES },
+          $or: [
+            { collectionStatus: { $in: OPEN_COLLECTION_STATUSES } },
+            {
+              collectionStatus: null,
+              deliveryStatus: { $in: OPEN_DELIVERY_STATUSES },
+            },
+          ],
         },
       },
       {
@@ -413,7 +427,10 @@ export const computeFinancialSummary = async ({
     if (type === CashTransactionTypeEnum.EXPENSE) {
       cashMovements.expensesCashOutMinor += amt;
     }
-    if (type === CashTransactionTypeEnum.REFUND) {
+    if (
+      type === CashTransactionTypeEnum.REFUND ||
+      type === CashTransactionTypeEnum.DELIVERY_COLLECTION_REVERSAL
+    ) {
       cashMovements.refundsCashOutMinor += amt;
     }
   }

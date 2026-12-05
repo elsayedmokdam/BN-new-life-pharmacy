@@ -7,6 +7,7 @@ export const TRANSACTION_STATUS_TYPES = [
   "sales_return",
   "purchase_return",
   "customer_collection",
+  "delivery_collection",
   "customer_adjustment",
   "daily_closing",
   "shift_handover",

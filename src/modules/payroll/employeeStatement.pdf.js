@@ -1,10 +1,10 @@
 import {
   createBilingualPdf,
+  drawBrandedPdfHeader,
   formatPdfDate,
   PDF_BORDER,
   PDF_DARK,
   PDF_GRAY,
-  PDF_PRIMARY,
   PDF_STRIPE,
 } from "../../common/pdf/pdf.util.js";
 import { formatMinor } from "../accounting/money.js";
@@ -18,14 +18,15 @@ export const buildEmployeeStatementPdf = async ({
   to = null,
 }) => {
   const rtl = lang === "ar";
-  const pharmacyName = settings?.businessName || "Newlife Pharmacy";
+  const pharmacyName =
+    settings?.displayName || settings?.businessName || "New Life Pharmacy";
   const empName = statement.employee?.fullName || "Employee";
   const title = rtl
     ? `كشف حساب موظف — ${empName}`
     : `Employee Financial Statement — ${empName}`;
 
   const { doc, align, L, W, fit, drawText, toBuffer } = createBilingualPdf({
-    title,
+    title: `${pharmacyName} — ${title}`,
     author: pharmacyName,
     lang,
     layout: "portrait",
@@ -34,20 +35,22 @@ export const buildEmployeeStatementPdf = async ({
   const cur = rtl ? "ج.م" : "EGP";
   const money = (m) => `${formatMinor(m ?? 0)} ${cur}`;
 
-  doc.rect(L, 32, W, 56).fill(PDF_PRIMARY);
-  doc.fillColor("#FFFFFF").font("B").fontSize(15);
-  drawText(title, L + 12, 42, { width: W - 24, align });
-  doc.font("R").fontSize(9.5);
-  drawText(
-    rtl
-      ? `${pharmacyName}  |  الفترة: ${from || "البداية"} إلى ${to || formatPdfDate(new Date())}  |  بواسطة: ${user?.fullName || "المالك"}`
-      : `${pharmacyName}  |  Period: ${from || "Beginning"} to ${to || formatPdfDate(new Date())}  |  By: ${user?.fullName || "Owner"}`,
-    L + 12,
-    66,
-    { width: W - 24, align },
-  );
+  const sub = rtl
+    ? `الفترة: ${from || "البداية"} إلى ${to || formatPdfDate(new Date())}  |  بواسطة: ${user?.fullName || "المالك"}`
+    : `Period: ${from || "Beginning"} to ${to || formatPdfDate(new Date())}  |  By: ${user?.fullName || "Owner"}`;
 
-  let y = 104;
+  let y = drawBrandedPdfHeader({
+    doc,
+    branding: { ...settings, displayName: pharmacyName },
+    title,
+    subtitle: sub,
+    rtl,
+    L,
+    W,
+    y: 32,
+    fit,
+    drawText,
+  });
   const kpis = [
     {
       label: rtl ? "الراتب الأساسي" : "Base Salary",

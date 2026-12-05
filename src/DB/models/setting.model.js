@@ -31,10 +31,34 @@ const settingSchema = new mongoose.Schema(
       default: null,
       immutable: true,
     },
-    // Business Settings
+    // Business Settings & Tenant Pharmacy Profile / Branding
     businessName: { type: String, default: BUSINESS_NAME, trim: true, maxlength: 120 },
+    commercialName: { type: String, trim: true, maxlength: 140, default: null },
     businessPhone: { type: String, trim: true, maxlength: 30 },
+    alternativePhone: { type: String, trim: true, maxlength: 30, default: null },
+    businessEmail: { type: String, trim: true, lowercase: true, maxlength: 120, default: null },
     businessAddress: { type: String, trim: true, maxlength: 300 },
+    taxRegistrationNumber: { type: String, trim: true, maxlength: 60, default: null },
+    commercialRegistrationNumber: { type: String, trim: true, maxlength: 60, default: null },
+    website: { type: String, trim: true, maxlength: 200, default: null },
+    socialLinks: {
+      type: new mongoose.Schema(
+        {
+          facebook: { type: String, trim: true, maxlength: 200, default: null },
+          instagram: { type: String, trim: true, maxlength: 200, default: null },
+          whatsapp: { type: String, trim: true, maxlength: 60, default: null },
+        },
+        { _id: false },
+      ),
+      default: () => ({}),
+    },
+    additionalNotes: { type: String, trim: true, maxlength: 1000, default: null },
+    logoFileId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "files",
+      default: null,
+    },
+    logoUpdatedAt: { type: Date, default: null },
     currency: { type: String, default: CURRENCY, uppercase: true, trim: true, maxlength: 10 },
     timezone: { type: String, default: BUSINESS_TIMEZONE, trim: true, maxlength: 60 },
     weekStartDay: { type: Number, default: WEEK_START_DAY, min: 0, max: 6 },

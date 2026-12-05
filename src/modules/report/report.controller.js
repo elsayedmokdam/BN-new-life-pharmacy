@@ -46,6 +46,7 @@ router.get("/export/pdf", validation(reportExportSchema), async (req, res) => {
   const { report, ...q } = req.validated.query;
   const data = await buildReport(report, q, req.user, {
     maxRows: MAX_EXPORT_ROWS,
+    forExport: true,
   });
   const buffer = await buildPdf(data, q.lang ?? "ar");
   res.setHeader("Content-Type", "application/pdf");
@@ -60,6 +61,7 @@ router.get("/export/excel", validation(reportExportSchema), async (req, res) => 
   const { report, ...q } = req.validated.query;
   const data = await buildReport(report, q, req.user, {
     maxRows: MAX_EXPORT_ROWS,
+    forExport: true,
   });
   const buffer = await buildExcel(data, q.lang ?? "ar");
   res.setHeader(

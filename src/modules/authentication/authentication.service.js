@@ -45,6 +45,7 @@ import {
   UserModel,
 } from "../../DB/models/index.js";
 import { getLatestTenantSubscription } from "../../middleware/subscription.middleware.js";
+import { resolveTenantBranding } from "../settings/branding.service.js";
 
 const INVALID_CREDENTIALS = "Invalid login credentials";
 const INVALID_OTP = "Invalid or expired verification code";
@@ -425,8 +426,12 @@ export const me = async (user) => {
   }
 
   let subscription = null;
+  let pharmacyProfile = null;
   if (user.role === RoleEnum.OWNER || user.role === RoleEnum.STAFF) {
-    const sub = await getLatestTenantSubscription(user.ownerId);
+    const [sub, branding] = await Promise.all([
+      getLatestTenantSubscription(user.ownerId),
+      resolveTenantBranding(user.ownerId),
+    ]);
     if (sub) {
       subscription = {
         status: sub.effectiveStatus,
@@ -436,6 +441,7 @@ export const me = async (user) => {
         features: sub.planSnapshot?.features,
       };
     }
+    pharmacyProfile = branding;
   }
 
   return {
@@ -447,8 +453,11 @@ export const me = async (user) => {
       address: b.address,
       phone: b.phone,
       status: b.status,
+      receiptHeader: b.receiptHeader ?? null,
+      receiptFooter: b.receiptFooter ?? null,
     })),
     subscription,
+    pharmacyProfile,
   };
 };
 

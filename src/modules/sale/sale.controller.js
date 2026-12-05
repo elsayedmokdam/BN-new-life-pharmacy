@@ -16,14 +16,20 @@ import {
 import { idSchema } from "../../schema/common/common.schema.js";
 import {
   cancelDeliverySchema,
+  dispatchDeliverySchema,
+  failOrReturnDeliverySchema,
   listPendingDeliveriesSchema,
   reconcileDeliveryCollectionSchema,
+  reverseDeliveryCollectionSchema,
   updateDeliveryStatusSchema,
 } from "../../schema/delivery/delivery.schema.js";
 import {
   cancelOrFailDelivery,
+  dispatchDelivery,
+  failOrReturnDelivery,
   listPendingDeliveries,
   reconcileDeliveryCollection,
+  reverseDeliveryCollection,
   updateDeliveryStatus,
 } from "../delivery/delivery.service.js";
 import {
@@ -37,7 +43,7 @@ import {
   searchReturnableSalesSchema,
   verifySalesReturnSchema,
 } from "../../schema/sale/sale.schema.js";
-import { getTenantSettings } from "../settings/settings.service.js";
+import { resolveTenantBranding } from "../settings/branding.service.js";
 import { buildSalesInvoicePdf, buildSalesReturnPdf } from "./invoice.pdf.js";
 import { identifyMedicineFromPosImage } from "./posImageIdentify.service.js";
 import {
@@ -132,8 +138,11 @@ router.get(
   validation(salePdfSchema),
   async (req, res) => {
     const ret = await getSalesReturn(req.validated.params.id, req.user);
-    const settings = await getTenantSettings(req.user.ownerId);
-    const buffer = await buildSalesReturnPdf(ret, settings, {
+    const branding = await resolveTenantBranding(req.user.ownerId, {
+      includeLogoBuffer: true,
+      branch: ret.branch ?? null,
+    });
+    const buffer = await buildSalesReturnPdf(ret, branding, {
       lang: req.validated.query?.lang ?? "ar",
       format: req.validated.query?.format ?? "a4",
     });
@@ -209,6 +218,24 @@ router.get(
     }),
 );
 
+router.post(
+  "/:id/delivery-dispatch",
+  subscriptionGuard({ write: true }),
+  requirePermission("canManageDeliveryInvoices"),
+  validation(dispatchDeliverySchema),
+  async (req, res) =>
+    successResponse({
+      res,
+      message: "Delivery order dispatched",
+      data: await dispatchDelivery(
+        req.validated.params.id,
+        req.validated.body,
+        req.user,
+        req.ip,
+      ),
+    }),
+);
+
 router.patch(
   "/:id/delivery-status",
   subscriptionGuard({ write: true }),
@@ -258,6 +285,45 @@ router.post(
 );
 
 router.post(
+  "/:id/delivery-collections/:collectionId/reverse",
+  subscriptionGuard({ write: true }),
+  authorization(RoleEnum.OWNER),
+  validation(reverseDeliveryCollectionSchema),
+  async (req, res) =>
+    successResponse({
+      res,
+      status: 201,
+      message: "Delivery collection reversed",
+      data: await reverseDeliveryCollection(
+        req.validated.params.id,
+        req.validated.params.collectionId,
+        req.validated.body,
+        req.user,
+        req.ip,
+      ),
+    }),
+);
+
+router.post(
+  "/:id/delivery-fail-return",
+  subscriptionGuard({ write: true }),
+  requirePermission("canProcessReturns"),
+  validation(failOrReturnDeliverySchema),
+  async (req, res) =>
+    successResponse({
+      res,
+      status: 201,
+      message: "Failed delivery routed to quarantined return inspection",
+      data: await failOrReturnDelivery(
+        req.validated.params.id,
+        req.validated.body,
+        req.user,
+        req.ip,
+      ),
+    }),
+);
+
+router.post(
   "/:id/delivery-cancel",
   subscriptionGuard({ write: true }),
   requirePermission("canCancelDeliveryInvoices"),
@@ -265,7 +331,7 @@ router.post(
   async (req, res) =>
     successResponse({
       res,
-      message: "Delivery invoice cancelled and stock restored",
+      message: "Delivery failed/returned and queued for return inspection",
       data: await cancelOrFailDelivery(
         req.validated.params.id,
         req.validated.body,
@@ -277,8 +343,11 @@ router.post(
 
 router.get("/:id/pdf", validation(salePdfSchema), async (req, res) => {
   const sale = await getSale(req.validated.params.id, req.user);
-  const settings = await getTenantSettings(req.user.ownerId);
-  const buffer = await buildSalesInvoicePdf(sale, settings, {
+  const branding = await resolveTenantBranding(req.user.ownerId, {
+    includeLogoBuffer: true,
+    branch: sale.branch ?? null,
+  });
+  const buffer = await buildSalesInvoicePdf(sale, branding, {
     lang: req.validated.query?.lang ?? "ar",
     format: req.validated.query?.format ?? "a4",
   });

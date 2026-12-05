@@ -83,16 +83,63 @@ export const buildPdf = (r, lang = "ar") =>
 
     const header = () => {
       const y = doc.page.margins.top;
+      const b = r.branding ?? {};
+      const displayName = b.displayName || r.businessName || "New Life Pharmacy";
+      const branchLabel = b.branch?.name ? ` — ${b.branch.name}` : "";
+      const hasLogo = Buffer.isBuffer(b.logoBuffer) && b.logoBuffer.length > 0;
+      const logoBox = 38;
+      let textX = L;
+      let textW = W;
+
+      if (hasLogo) {
+        try {
+          const logoX = rtl ? L + W - logoBox : L;
+          doc.image(b.logoBuffer, logoX, y, {
+            fit: [logoBox, logoBox],
+            align: "center",
+            valign: "center",
+          });
+          if (rtl) {
+            textW = W - logoBox - 10;
+          } else {
+            textX = L + logoBox + 10;
+            textW = W - logoBox - 10;
+          }
+        } catch {
+          /* graceful text fallback */
+        }
+      }
+
       doc.font("B").fontSize(16).fillColor(PRIMARY);
-      text(r.businessName, L, y, { width: W, align });
+      text(fit(doc, `${displayName}${branchLabel}`, textW), textX, y, {
+        width: textW,
+        align,
+      });
       doc.font("B").fontSize(12).fillColor("#0F172A");
-      text(T(r.kind), L, y + 22, { width: W, align });
+      text(fit(doc, T(r.kind), textW), textX, y + 22, { width: textW, align });
+      const subParts = [
+        b.commercialName && b.commercialName !== displayName
+          ? b.commercialName
+          : null,
+        b.effectivePhone || b.primaryPhone,
+        b.taxRegistrationNumber
+          ? `${rtl ? "الرقم الضريبي" : "TRN"}: ${b.taxRegistrationNumber}`
+          : null,
+      ].filter(Boolean);
+      const lineY = subParts.length ? y + 54 : y + 44;
+      if (subParts.length) {
+        doc.font("R").fontSize(8.5).fillColor(GRAY);
+        text(fit(doc, subParts.join("  |  "), textW), textX, y + 38, {
+          width: textW,
+          align,
+        });
+      }
       doc
-        .moveTo(L, y + 44)
-        .lineTo(L + W, y + 44)
+        .moveTo(L, lineY)
+        .lineTo(L + W, lineY)
         .lineWidth(1)
         .stroke("#CBD5E1");
-      return y + 52;
+      return lineY + 8;
     };
 
     let y = header();

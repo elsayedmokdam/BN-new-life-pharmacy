@@ -1,18 +1,29 @@
 import { Router } from "express";
 import { ActivityActionEnum, RoleEnum } from "../../common/enum/index.js";
 import { logActivity } from "../../common/services/activity.service.js";
+import { ALLOWED_LOGO_MIMES } from "../../common/utils/imageDimensions.util.js";
 import { successResponse } from "../../common/utils/index.js";
 import {
   authenticationMiddleware as authentication,
   authorizationMiddleware as authorization,
+  fileUploadMiddleware,
+  requirePermission,
   validationMiddleware as validation,
 } from "../../middleware/index.js";
 import {
   updateBusinessSettingsSchema,
   updateInventorySettingsSchema,
+  updatePharmacyProfileSchema,
   updatePlatformSettingsSchema,
 } from "../../schema/settings/settings.schema.js";
 import { SettingModel } from "../../DB/models/index.js";
+import {
+  buildPharmacyProfileDto,
+  deletePharmacyLogo,
+  resolveTenantBranding,
+  updatePharmacyProfile,
+  uploadPharmacyLogo,
+} from "./branding.service.js";
 import {
   getPlatformSettings,
   getTenantSettings,
@@ -53,37 +64,85 @@ router.patch(
 );
 
 router.get(
+  "/profile",
+  authorization(RoleEnum.OWNER, RoleEnum.STAFF),
+  async (req, res) =>
+    successResponse({
+      res,
+      data: await resolveTenantBranding(req.user.ownerId),
+    }),
+);
+
+router.patch(
+  "/profile",
+  authorization(RoleEnum.OWNER, RoleEnum.STAFF),
+  requirePermission("canManageSettings"),
+  validation(updatePharmacyProfileSchema),
+  async (req, res) =>
+    successResponse({
+      res,
+      message: "Pharmacy profile updated",
+      data: await updatePharmacyProfile(req.validated.body, req.user, req.ip),
+    }),
+);
+
+router.post(
+  "/profile/logo",
+  authorization(RoleEnum.OWNER, RoleEnum.STAFF),
+  requirePermission("canManageSettings"),
+  fileUploadMiddleware({
+    fieldName: "logo",
+    allowedMimes: ALLOWED_LOGO_MIMES,
+    required: true,
+    maxMb: 2,
+  }),
+  async (req, res) =>
+    successResponse({
+      res,
+      message: "Pharmacy logo uploaded",
+      data: await uploadPharmacyLogo(req.uploadedFile, req.user, req.ip),
+    }),
+);
+
+router.delete(
+  "/profile/logo",
+  authorization(RoleEnum.OWNER, RoleEnum.STAFF),
+  requirePermission("canManageSettings"),
+  async (req, res) =>
+    successResponse({
+      res,
+      message: "Pharmacy logo removed",
+      data: await deletePharmacyLogo(req.user, req.ip),
+    }),
+);
+
+router.get(
   "/business",
   authorization(RoleEnum.OWNER, RoleEnum.STAFF),
   async (req, res) => {
     const s = await getTenantSettings(req.user.ownerId);
     return successResponse({
       res,
-      data: {
-        businessName: s.businessName,
-        businessPhone: s.businessPhone,
-        businessAddress: s.businessAddress,
-        currency: s.currency,
-        timezone: s.timezone,
-        weekStartDay: s.weekStartDay,
-        defaultLanguage: s.defaultLanguage,
-        defaultTheme: s.defaultTheme,
-        receiptHeader: s.receiptHeader,
-        receiptFooter: s.receiptFooter,
-      },
+      data: buildPharmacyProfileDto(s),
     });
   },
 );
 
 router.patch(
   "/business",
-  authorization(RoleEnum.OWNER),
+  authorization(RoleEnum.OWNER, RoleEnum.STAFF),
+  requirePermission("canManageSettings"),
   validation(updateBusinessSettingsSchema),
   async (req, res) => {
     const before = await getTenantSettings(req.user.ownerId);
+    const body = { ...req.validated.body };
+    if (body.displayName && !body.businessName) {
+      body.businessName = body.displayName;
+    }
+    delete body.displayName;
     const updated = await SettingModel.findOneAndUpdate(
       { scope: "tenant", ownerId: req.user.ownerId },
-      { $set: { ...req.validated.body, updatedBy: req.user._id } },
+      { $set: { ...body, updatedBy: req.user._id } },
       { new: true },
     ).lean();
     await logActivity({
@@ -96,13 +155,13 @@ router.patch(
         currency: before.currency,
         timezone: before.timezone,
       },
-      newValues: req.validated.body,
+      newValues: body,
       ip: req.ip,
     });
     return successResponse({
       res,
       message: "Business settings updated",
-      data: updated,
+      data: buildPharmacyProfileDto(updated),
     });
   },
 );

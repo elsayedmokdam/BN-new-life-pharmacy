@@ -2,6 +2,7 @@ import { ReportKindEnum as K } from "../../common/enum/index.js";
 import { resolvePeriod, toObjectId } from "../../common/utils/index.js";
 import {
   ExpenseModel,
+  PharmacyModel,
   PharmacyStockModel,
   PurchaseInvoiceModel,
   SalesInvoiceModel,
@@ -15,6 +16,7 @@ import {
   computeInventoryValuation,
 } from "../accounting/profit.service.js";
 import { compareBranches } from "../branch/branch.service.js";
+import { resolveTenantBranding } from "../settings/branding.service.js";
 import { getTenantSettings } from "../settings/settings.service.js";
 
 export const MAX_JSON_ROWS = 500;
@@ -31,9 +33,20 @@ export const buildReport = async (
   kind,
   q = {},
   user,
-  { maxRows = MAX_JSON_ROWS } = {},
+  { maxRows = MAX_JSON_ROWS, forExport = false } = {},
 ) => {
-  const settings = await getTenantSettings(user.ownerId);
+  const [settings, selectedBranch] = await Promise.all([
+    getTenantSettings(user.ownerId),
+    q.branchId
+      ? PharmacyModel.findOne({ _id: q.branchId, ownerId: user.ownerId })
+          .select("name address phone receiptHeader receiptFooter")
+          .lean()
+      : Promise.resolve(null),
+  ]);
+  const branding = await resolveTenantBranding(user.ownerId, {
+    includeLogoBuffer: forExport,
+    branch: selectedBranch,
+  });
   const range =
     q.from || q.to
       ? resolvePeriod({
@@ -48,7 +61,17 @@ export const buildReport = async (
 
   const meta = {
     kind,
-    businessName: settings.businessName,
+    businessName: branding.displayName,
+    ...(forExport
+      ? { branding }
+      : {
+          branding: {
+            displayName: branding.displayName,
+            commercialName: branding.commercialName,
+            logoUrl: branding.logoUrl,
+            branch: branding.branch,
+          },
+        }),
     currency: settings.currency,
     timezone: settings.timezone,
     period: { period: range.period, from: range.from, to: range.to },

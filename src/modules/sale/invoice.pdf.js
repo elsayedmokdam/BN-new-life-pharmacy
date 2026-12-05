@@ -225,10 +225,28 @@ export const buildSalesInvoicePdf = (
     ? [226, Math.max(420, 310 + itemCount * 24)]
     : "A4";
   const margin = isThermal ? 12 : 36;
-  const businessName = settings.businessName || "Newlife Pharmacy";
+  const businessName =
+    settings.displayName || settings.businessName || "New Life Pharmacy";
   const currency = settings.currency || "EGP";
+  const effectivePhone =
+    sale.branch?.phone || settings.effectivePhone || settings.businessPhone || null;
+  const effectiveAddress =
+    sale.branch?.address ||
+    settings.effectiveAddress ||
+    settings.businessAddress ||
+    null;
+  const effectiveHeader =
+    sale.branch?.receiptHeader ||
+    settings.effectiveReceiptHeader ||
+    settings.receiptHeader ||
+    null;
+  const effectiveFooter =
+    sale.branch?.receiptFooter ||
+    settings.effectiveReceiptFooter ||
+    settings.receiptFooter ||
+    null;
 
-  const { doc, done, L, W, align, Lbl, drawText, drawPair, drawRule } =
+  const { doc, done, L, W, rtl, align, Lbl, drawText, drawPair, drawRule } =
     createPdfHelper({
       size: pageSize,
       margin,
@@ -237,13 +255,92 @@ export const buildSalesInvoicePdf = (
     });
 
   let y = margin;
+  const hasLogo =
+    Buffer.isBuffer(settings.logoBuffer) && settings.logoBuffer.length > 0;
+  if (hasLogo) {
+    try {
+      if (isThermal) {
+        const logoBox = 34;
+        doc.image(settings.logoBuffer, L + (W - logoBox) / 2, y, {
+          fit: [logoBox, logoBox],
+          align: "center",
+          valign: "center",
+        });
+        y += logoBox + 4;
+      } else {
+        const logoBox = 42;
+        const logoX = rtl ? L : L + W - logoBox;
+        doc.image(settings.logoBuffer, logoX, y, {
+          fit: [logoBox, logoBox],
+          align: "center",
+          valign: "center",
+        });
+      }
+    } catch {
+      // Fallback cleanly to text header
+    }
+  }
+
+  const headerW = !isThermal && hasLogo ? W - 52 : W;
+  const headerX = !isThermal && hasLogo && rtl ? L + 52 : L;
+
+  if (effectiveHeader && effectiveHeader !== businessName) {
+    doc.font("R").fontSize(isThermal ? 7 : 8.5).fillColor(MUTED);
+    drawText(effectiveHeader, headerX, y, {
+      width: headerW,
+      align: isThermal ? "center" : align,
+    });
+    y += isThermal ? 10 : 12;
+  }
+
   doc.font("B").fontSize(isThermal ? 11 : 16).fillColor(PRIMARY);
-  drawText(businessName, L, y, { width: W, align: isThermal ? "center" : align });
-  y += isThermal ? 16 : 22;
+  drawText(businessName, headerX, y, {
+    width: headerW,
+    align: isThermal ? "center" : align,
+  });
+  y += isThermal ? 15 : 21;
+
+  if (settings.commercialName && settings.commercialName !== businessName) {
+    doc.font("R").fontSize(isThermal ? 7 : 9).fillColor(MUTED);
+    drawText(settings.commercialName, headerX, y, {
+      width: headerW,
+      align: isThermal ? "center" : align,
+    });
+    y += isThermal ? 10 : 13;
+  }
+
+  const contactInfo = [effectivePhone, effectiveAddress].filter(Boolean).join(" · ");
+  if (contactInfo) {
+    doc.font("R").fontSize(isThermal ? 6.5 : 8.5).fillColor(MUTED);
+    drawText(contactInfo, headerX, y, {
+      width: headerW,
+      align: isThermal ? "center" : align,
+    });
+    y += isThermal ? 10 : 13;
+  }
+
+  const regInfo = [
+    settings.taxRegistrationNumber
+      ? `${rtl ? "الرقم الضريبي" : "TRN"}: ${settings.taxRegistrationNumber}`
+      : null,
+    settings.commercialRegistrationNumber
+      ? `${rtl ? "السجل التجاري" : "CR"}: ${settings.commercialRegistrationNumber}`
+      : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  if (regInfo && !isThermal) {
+    doc.font("R").fontSize(8).fillColor(MUTED);
+    drawText(regInfo, headerX, y, { width: headerW, align });
+    y += 12;
+  }
 
   doc.font("B").fontSize(isThermal ? 9 : 12).fillColor(DARK);
-  drawText(Lbl.salesInvoice, L, y, { width: W, align: isThermal ? "center" : align });
-  y += isThermal ? 14 : 20;
+  drawText(Lbl.salesInvoice, headerX, y, {
+    width: headerW,
+    align: isThermal ? "center" : align,
+  });
+  y = Math.max(y + (isThermal ? 14 : 20), !isThermal && hasLogo ? margin + 48 : 0);
 
   drawRule(y);
   y += 8;
@@ -370,6 +467,14 @@ export const buildSalesInvoicePdf = (
     y += step;
   }
 
+  if (effectiveFooter) {
+    y += 8;
+    drawRule(y);
+    y += 8;
+    doc.font("R").fontSize(isThermal ? 7 : 8.5).fillColor(MUTED);
+    drawText(effectiveFooter, L, y, { width: W, align: "center" });
+  }
+
   doc.end();
   return done;
 };
@@ -381,12 +486,15 @@ export const buildSalesReturnPdf = (
   { lang = "ar", format = "a4" } = {},
 ) => {
   const isThermal = format === "thermal";
-  const pageSize = isThermal ? [226, 420] : "A4";
+  const pageSize = isThermal ? [226, 460] : "A4";
   const margin = isThermal ? 12 : 36;
-  const businessName = settings.businessName || "Newlife Pharmacy";
+  const businessName =
+    settings.displayName || settings.businessName || "New Life Pharmacy";
   const currency = settings.currency || "EGP";
+  const effectivePhone =
+    ret.branch?.phone || settings.effectivePhone || settings.businessPhone || null;
 
-  const { doc, done, L, W, align, Lbl, drawText, drawPair, drawRule } =
+  const { doc, done, L, W, rtl, align, Lbl, drawText, drawPair, drawRule } =
     createPdfHelper({
       size: pageSize,
       margin,
@@ -395,13 +503,54 @@ export const buildSalesReturnPdf = (
     });
 
   let y = margin;
+  const hasLogo =
+    Buffer.isBuffer(settings.logoBuffer) && settings.logoBuffer.length > 0;
+  if (hasLogo) {
+    try {
+      if (isThermal) {
+        doc.image(settings.logoBuffer, L + (W - 32) / 2, y, {
+          fit: [32, 32],
+          align: "center",
+          valign: "center",
+        });
+        y += 36;
+      } else {
+        const logoX = rtl ? L : L + W - 40;
+        doc.image(settings.logoBuffer, logoX, y, {
+          fit: [40, 40],
+          align: "center",
+          valign: "center",
+        });
+      }
+    } catch {
+      /* ignore invalid logo */
+    }
+  }
+  const headerW = !isThermal && hasLogo ? W - 48 : W;
+  const headerX = !isThermal && hasLogo && rtl ? L + 48 : L;
+
   doc.font("B").fontSize(isThermal ? 11 : 16).fillColor(PRIMARY);
-  drawText(businessName, L, y, { width: W, align: isThermal ? "center" : align });
-  y += isThermal ? 16 : 22;
+  drawText(businessName, headerX, y, {
+    width: headerW,
+    align: isThermal ? "center" : align,
+  });
+  y += isThermal ? 15 : 21;
+
+  if (effectivePhone) {
+    doc.font("R").fontSize(isThermal ? 6.5 : 8.5).fillColor(MUTED);
+    drawText(effectivePhone, headerX, y, {
+      width: headerW,
+      align: isThermal ? "center" : align,
+    });
+    y += isThermal ? 10 : 13;
+  }
 
   doc.font("B").fontSize(isThermal ? 9 : 12).fillColor(DARK);
-  drawText(Lbl.returnInvoice, L, y, { width: W, align: isThermal ? "center" : align });
-  y += isThermal ? 14 : 20;
+  drawText(Lbl.returnInvoice, headerX, y, {
+    width: headerW,
+    align: isThermal ? "center" : align,
+  });
+  y = Math.max(y + (isThermal ? 14 : 20), !isThermal && hasLogo ? margin + 44 : 0);
 
   drawRule(y);
   y += 8;
@@ -477,9 +626,10 @@ export const buildSalesReturnPdf = (
 
 /** Generates bilingual RTL/LTR Daily Closing & Cash Drawer Reconciliation PDF */
 export const buildDailyClosingPdf = (closing, settings = {}, lang = "ar") => {
-  const businessName = settings.businessName || "Newlife Pharmacy";
+  const businessName =
+    settings.displayName || settings.businessName || "New Life Pharmacy";
   const currency = settings.currency || "EGP";
-  const { doc, done, L, W, align, Lbl, drawText, drawPair, drawRule } =
+  const { doc, done, L, W, rtl, align, Lbl, drawText, drawPair, drawRule } =
     createPdfHelper({
       size: "A4",
       margin: 36,
@@ -488,12 +638,29 @@ export const buildDailyClosingPdf = (closing, settings = {}, lang = "ar") => {
     });
 
   let y = 36;
+  const hasLogo =
+    Buffer.isBuffer(settings.logoBuffer) && settings.logoBuffer.length > 0;
+  if (hasLogo) {
+    try {
+      const logoX = rtl ? L : L + W - 40;
+      doc.image(settings.logoBuffer, logoX, y, {
+        fit: [40, 40],
+        align: "center",
+        valign: "center",
+      });
+    } catch {
+      /* fallback cleanly */
+    }
+  }
+  const headerW = hasLogo ? W - 48 : W;
+  const headerX = hasLogo && rtl ? L + 48 : L;
+
   doc.font("B").fontSize(16).fillColor(PRIMARY);
-  drawText(businessName, L, y, { width: W, align });
+  drawText(businessName, headerX, y, { width: headerW, align });
   y += 22;
   doc.font("B").fontSize(12).fillColor(DARK);
-  drawText(Lbl.dailyClosing, L, y, { width: W, align });
-  y += 20;
+  drawText(Lbl.dailyClosing, headerX, y, { width: headerW, align });
+  y = Math.max(y + 20, hasLogo ? 82 : 0);
   drawRule(y);
   y += 10;
 

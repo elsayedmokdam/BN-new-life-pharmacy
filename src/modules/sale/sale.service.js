@@ -5,6 +5,7 @@ import {
   CashTransactionTypeEnum,
   CustomerLedgerTypeEnum,
   CustomerTypeEnum,
+  DeliveryCollectionStatusEnum,
   DeliveryStatusEnum,
   NotificationTypeEnum,
   PaymentMethodEnum,
@@ -283,6 +284,84 @@ export const scanBarcodeForPos = async (
     nearExpiryThresholdDays: nearExpiry.nearExpiryThresholdDays,
     fefoPreview: fefo.previewAllocations,
     warnings,
+  };
+};
+
+/**
+ * Pure delivery invoice initial settlement enforcer:
+ * - Strictly rejects any upfront payment, cashReceivedMinor, customer credit, or immediate settlement fields.
+ * - Computes expected delivery total = (productSubtotal - totalDiscount) + deliveryFeeMinor
+ *   without touching medicine quantities or COGS.
+ * - Guarantees newly created Delivery invoices always start as PENDING_DELIVERY / PENDING_COLLECTION
+ *   with paidMinor = 0, unpaidMinor = totalMinor, and zero cash/payment records.
+ */
+export const resolveDeliveryInitialSettlement = ({
+  subtotalMinor,
+  totalDiscountMinor = 0,
+  deliveryFeeMinor = 0,
+  payments = [],
+  cashReceivedMinor = 0,
+  applyCustomerCredit = false,
+  transferOverpaymentToCredit = false,
+  allowPartialPayment = false,
+  customerBalanceMinor = 0,
+}) => {
+  if (Array.isArray(payments) && payments.length > 0) {
+    throw BadRequestException({
+      message:
+        "Delivery invoices cannot include upfront payments at creation; record payment via courier reconciliation",
+    });
+  }
+  if ((cashReceivedMinor ?? 0) > 0) {
+    throw BadRequestException({
+      message:
+        "Delivery invoices cannot record upfront cash received at creation",
+    });
+  }
+  if (applyCustomerCredit) {
+    throw BadRequestException({
+      message:
+        "Delivery invoices cannot apply customer account credit at creation",
+    });
+  }
+  if (transferOverpaymentToCredit) {
+    throw BadRequestException({
+      message:
+        "Delivery invoices cannot transfer overpayment to credit at creation",
+    });
+  }
+  if (allowPartialPayment) {
+    throw BadRequestException({
+      message:
+        "Delivery invoices remain pending courier collection; immediate partial settlement is not allowed at creation",
+    });
+  }
+
+  const productNetMinor = Math.max(
+    0,
+    Math.trunc(subtotalMinor || 0) - Math.trunc(totalDiscountMinor || 0),
+  );
+  const feeMinor = Math.max(0, Math.trunc(deliveryFeeMinor || 0));
+  const totalMinor = productNetMinor + feeMinor;
+
+  return {
+    productNetMinor,
+    deliveryFeeMinor: feeMinor,
+    totalMinor,
+    paymentSummaryMethod: SalePaymentSummaryEnum.UNPAID,
+    paymentStatus: SalePaymentStatusEnum.UNPAID,
+    recordedPayments: [],
+    paidMinor: 0,
+    creditAppliedMinor: 0,
+    unpaidMinor: totalMinor,
+    overpaymentCreditMinor: 0,
+    cashTenderedMinor: 0,
+    changeReturnedMinor: 0,
+    netCashInDrawerMinor: 0,
+    ledgerDeltaMinor: 0,
+    newCustomerBalanceMinor: Math.trunc(customerBalanceMinor || 0),
+    status: SaleStatusEnum.PENDING_DELIVERY,
+    collectionStatus: DeliveryCollectionStatusEnum.PENDING_COLLECTION,
   };
 };
 
@@ -663,49 +742,17 @@ export const createSale = async (input, user, ip) => {
 
     let settlement;
     if (isDelivery) {
-      const hasUpfrontPayments =
-        (Array.isArray(input.payments) && input.payments.length > 0) ||
-        (input.cashReceivedMinor ?? 0) > 0 ||
-        Boolean(input.applyCustomerCredit);
-
-      if (!hasUpfrontPayments) {
-        settlement = {
-          paymentSummaryMethod: SalePaymentSummaryEnum.UNPAID,
-          paymentStatus: SalePaymentStatusEnum.UNPAID,
-          recordedPayments: [],
-          paidMinor: 0,
-          creditAppliedMinor: 0,
-          unpaidMinor: totalMinor,
-          overpaymentCreditMinor: 0,
-          cashTenderedMinor: 0,
-          changeReturnedMinor: 0,
-          netCashInDrawerMinor: 0,
-          ledgerDeltaMinor: 0,
-          newCustomerBalanceMinor: customerDoc?.balanceMinor ?? 0,
-        };
-      } else {
-        // Prepayment on delivery: remaining unpaid stays pending delivery collection (NOT customer debt yet)
-        const baseSettlement = computeSaleSettlement({
-          totalMinor,
-          payments: input.payments,
-          legacyPaymentMethod: input.paymentMethod ?? PaymentMethodEnum.CASH,
-          legacyCashReceivedMinor: input.cashReceivedMinor,
-          hasCustomer: true,
-          customerBalanceMinor: customerDoc?.balanceMinor ?? 0,
-          applyCustomerCredit: Boolean(input.applyCustomerCredit && customerDoc),
-          transferOverpaymentToCredit: Boolean(
-            input.transferOverpaymentToCredit && customerDoc,
-          ),
-          allowPartialPayment: true,
-        });
-        settlement = {
-          ...baseSettlement,
-          // Do not charge customer debt until delivery reconciliation!
-          ledgerDeltaMinor:
-            baseSettlement.overpaymentCreditMinor -
-            baseSettlement.creditAppliedMinor,
-        };
-      }
+      settlement = resolveDeliveryInitialSettlement({
+        subtotalMinor,
+        totalDiscountMinor,
+        deliveryFeeMinor,
+        payments: input.payments,
+        cashReceivedMinor: input.cashReceivedMinor,
+        applyCustomerCredit: Boolean(input.applyCustomerCredit),
+        transferOverpaymentToCredit: Boolean(input.transferOverpaymentToCredit),
+        allowPartialPayment: Boolean(input.allowPartialPayment),
+        customerBalanceMinor: customerDoc?.balanceMinor ?? 0,
+      });
     } else {
       settlement = computeSaleSettlement({
         totalMinor,
@@ -719,6 +766,7 @@ export const createSale = async (input, user, ip) => {
         allowPartialPayment: Boolean(input.allowPartialPayment),
       });
     }
+    // Delivery fee adds to expected invoice total; COGS strictly reflects medicine items only.
     const grossProfitMinor = totalMinor - totalCogsMinor;
 
     const [sale] = await SalesInvoiceModel.create(
@@ -755,7 +803,18 @@ export const createSale = async (input, user, ip) => {
           invoiceType: isDelivery
             ? SaleInvoiceTypeEnum.DELIVERY
             : SaleInvoiceTypeEnum.IMMEDIATE,
-          deliveryStatus: isDelivery ? DeliveryStatusEnum.PREPARING : null,
+          deliveryStatus: isDelivery
+            ? input.dispatchNow
+              ? DeliveryStatusEnum.OUT_FOR_DELIVERY
+              : DeliveryStatusEnum.PREPARING
+            : null,
+          collectionStatus: isDelivery
+            ? DeliveryCollectionStatusEnum.PENDING_COLLECTION
+            : null,
+          stockDeducted: true,
+          stockDeductedAt: now,
+          dispatchedAt: isDelivery && input.dispatchNow ? now : null,
+          dispatchedBy: isDelivery && input.dispatchNow ? user._id : null,
           deliveryAssigneeId,
           deliveryAssigneeSnapshot,
           deliveryAddress: isDelivery
@@ -774,6 +833,16 @@ export const createSale = async (input, user, ip) => {
                   by: user._id,
                   note: input.deliveryNotes?.trim() || null,
                 },
+                ...(input.dispatchNow
+                  ? [
+                      {
+                        status: DeliveryStatusEnum.OUT_FOR_DELIVERY,
+                        at: now,
+                        by: user._id,
+                        note: "Order confirmed & dispatched immediately",
+                      },
+                    ]
+                  : []),
               ]
             : [],
           notes: input.notes,
@@ -1023,6 +1092,7 @@ export const listSales = async (query, user) => {
   if (query.status) filter.status = query.status;
   if (query.invoiceType) filter.invoiceType = query.invoiceType;
   if (query.deliveryStatus) filter.deliveryStatus = query.deliveryStatus;
+  if (query.collectionStatus) filter.collectionStatus = query.collectionStatus;
   if (query.from || query.to) {
     filter.soldAt = {};
     if (query.from) filter.soldAt.$gte = combineDateTime(query.from);
@@ -1039,6 +1109,7 @@ export const listSales = async (query, user) => {
       .limit(p.limit)
       .populate("branchId", "name")
       .populate("cashierId", "fullName")
+      .populate("dispatchedBy", "fullName")
       .lean(),
     SalesInvoiceModel.countDocuments(filter),
   ]);
@@ -1057,6 +1128,7 @@ export const getSale = async (id, user) => {
   })
     .populate("branchId", "name address phone receiptHeader receiptFooter")
     .populate("cashierId", "fullName")
+    .populate("dispatchedBy", "fullName")
     .lean();
   if (!sale) throw NotFoundException({ message: "Sales invoice not found" });
   await assertBranchAccess(user, sale.branchId._id ?? sale.branchId, {
@@ -1075,14 +1147,24 @@ export const getSale = async (id, user) => {
       ? DeliveryCollectionModel.find({ salesInvoiceId: sale._id })
           .sort({ reconciledAt: -1 })
           .populate("reconciledBy", "fullName")
+          .populate("overCollectionApprovedBy", "fullName")
           .lean()
       : Promise.resolve([]),
   ]);
 
+  const reversedIds = new Set(
+    deliveryCollections
+      .filter((c) => c.reversesCollectionId)
+      .map((c) => String(c.reversesCollectionId)),
+  );
+
   return {
     ...serializeSale(sale, items, user.role),
     returns: returns.map((r) => serializeReturn(r, [], user.role)),
-    deliveryCollections,
+    deliveryCollections: deliveryCollections.map((c) => ({
+      ...c,
+      isReversed: reversedIds.has(String(c._id)),
+    })),
   };
 };
 
@@ -1548,6 +1630,41 @@ export const getSalesReturn = async (id, user) => {
 };
 
 /**
+ * Pure delivery return financial settlement calculator:
+ * - For unpaid or partially-paid delivery invoices, returned value offsets `unpaidMinor` FIRST.
+ * - Only the excess beyond unpaid balance (i.e. already collected money) is eligible for monetary/credit refund.
+ * - Prevents issuing bogus cash drawer refunds for uncollected delivery invoices!
+ */
+export const computeDeliveryReturnSettlement = ({
+  isDelivery = false,
+  totalReturnValueMinor = 0,
+  currentUnpaidMinor = 0,
+  paidMinor = 0,
+  requestedCreditRefundMinor = 0,
+}) => {
+  const retVal = Math.max(0, Math.trunc(totalReturnValueMinor || 0));
+  const unpaid = Math.max(0, Math.trunc(currentUnpaidMinor || 0));
+  const paid = Math.max(0, Math.trunc(paidMinor || 0));
+  const reqCredit = Math.max(0, Math.trunc(requestedCreditRefundMinor || 0));
+
+  const unpaidOffsetMinor = isDelivery ? Math.min(retVal, unpaid) : 0;
+  const maxRefundableMinor = isDelivery
+    ? Math.min(retVal - unpaidOffsetMinor, paid)
+    : retVal;
+  const creditRefundMinor = Math.min(reqCredit, maxRefundableMinor);
+  const monetaryRefundDue = Math.max(0, maxRefundableMinor - creditRefundMinor);
+  const nextUnpaidMinor = Math.max(0, unpaid - unpaidOffsetMinor);
+
+  return {
+    unpaidOffsetMinor,
+    actualRefundMinor: creditRefundMinor + monetaryRefundDue,
+    creditRefundMinor,
+    monetaryRefundDue,
+    nextUnpaidMinor,
+  };
+};
+
+/**
  * Atomic Full/Partial Sales Return supporting Cash, Wallet, Bank Transfer, Visa,
  * Mixed Refunds, and Customer Account Credit with original payment method verification.
  */
@@ -1576,7 +1693,7 @@ export const createReturn = async (input, user, ip) => {
 
   const settings = await getTenantSettings(user.ownerId);
 
-  // Verify customer phone if supplied or enforce anonymous-return policy
+  // Verify customer phone if supplied or enforce anonymous-return policy (exempt failed delivery returns)
   const invPhoneNorm = origSale.customerSnapshot?.normalizedPhone;
   if (invPhoneNorm && input.customerPhone) {
     if (normalizePhoneNumber(input.customerPhone) !== invPhoneNorm) {
@@ -1584,7 +1701,11 @@ export const createReturn = async (input, user, ip) => {
         message: "Customer phone number does not match the original sales invoice",
       });
     }
-  } else if (!invPhoneNorm && settings.allowAnonymousReturns === false) {
+  } else if (
+    !invPhoneNorm &&
+    !input.isDeliveryFailureReturn &&
+    settings.allowAnonymousReturns === false
+  ) {
     throw ForbiddenException({
       message:
         "Returns for anonymous invoices without a linked customer are disabled by pharmacy policy",
@@ -1779,25 +1900,42 @@ export const createReturn = async (input, user, ip) => {
       });
     }
 
-    // Resolve refund payment lines (multi-method / customer credit / original method check)
-    const creditRefundMinor = Math.max(
+    // Resolve refund payment lines (offset unpaid delivery receivable first before cash refund!)
+    const isDeliveryOrig = origSale.invoiceType === SaleInvoiceTypeEnum.DELIVERY;
+    const requestedCreditMinor = Math.max(
       0,
       Math.trunc(input.refundToCustomerCreditMinor ?? 0),
     );
-    if (creditRefundMinor > 0 && !origSale.customerId) {
+    if (requestedCreditMinor > 0 && !origSale.customerId) {
       throw BadRequestException({
         message: "Cannot refund to customer credit when original invoice has no customer",
       });
     }
-    if (creditRefundMinor > totalRefundMinor) {
+    if (requestedCreditMinor > totalRefundMinor) {
       throw BadRequestException({
         message: "Refund to customer credit cannot exceed total refund amount",
       });
     }
 
-    const monetaryRefundDue = totalRefundMinor - creditRefundMinor;
+    const retSettlement = computeDeliveryReturnSettlement({
+      isDelivery: isDeliveryOrig,
+      totalReturnValueMinor: totalRefundMinor,
+      currentUnpaidMinor: origSale.unpaidMinor ?? 0,
+      paidMinor: origSale.paidMinor ?? 0,
+      requestedCreditRefundMinor: requestedCreditMinor,
+    });
+    const creditRefundMinor = retSettlement.creditRefundMinor;
+    const monetaryRefundDue = retSettlement.monetaryRefundDue;
+    const effectiveTotalRefundMinor = isDeliveryOrig
+      ? retSettlement.actualRefundMinor
+      : totalRefundMinor;
+
     let refundPayments = [];
-    if (Array.isArray(input.refundPayments) && input.refundPayments.length > 0) {
+    if (
+      monetaryRefundDue > 0 &&
+      Array.isArray(input.refundPayments) &&
+      input.refundPayments.length > 0
+    ) {
       refundPayments = input.refundPayments.map((p) => ({
         paymentMethod: p.paymentMethod,
         amountMinor: Math.trunc(p.amountMinor),
@@ -1817,15 +1955,15 @@ export const createReturn = async (input, user, ip) => {
       ];
     }
 
-    // Check if refund method differs from original invoice payment method(s)
+    // Check if refund method differs from original invoice payment method(s) (only when money leaves!)
     const origMethods = new Set(
       origSale.payments?.length
         ? origSale.payments.map((p) => p.paymentMethod)
         : [origSale.paymentMethod || PaymentMethodEnum.CASH],
     );
-    const refundMethodOverridden = refundPayments.some(
-      (p) => !origMethods.has(p.paymentMethod),
-    );
+    const refundMethodOverridden =
+      refundPayments.length > 0 &&
+      refundPayments.some((p) => !origMethods.has(p.paymentMethod));
     if (refundMethodOverridden) {
       const canOverride =
         user.role === RoleEnum.OWNER || user.permissions?.canApproveReturns === true;
@@ -1848,7 +1986,9 @@ export const createReturn = async (input, user, ip) => {
         ? SalePaymentSummaryEnum.MIXED
         : refundPayments.length === 1
           ? refundPayments[0].paymentMethod
-          : SalePaymentSummaryEnum.CREDIT;
+          : creditRefundMinor > 0
+            ? SalePaymentSummaryEnum.CREDIT
+            : SalePaymentSummaryEnum.UNPAID;
 
     const cashRefundMinor = refundPayments
       .filter((p) => p.paymentMethod === PaymentMethodEnum.CASH)
@@ -1871,7 +2011,7 @@ export const createReturn = async (input, user, ip) => {
             ? input.refundOverrideReason?.trim()
             : null,
           approvedBy: refundMethodOverridden ? user._id : null,
-          totalRefundMinor,
+          totalRefundMinor: effectiveTotalRefundMinor,
           restockedCogsMinor,
           lossCogsMinor,
           reason: input.reason,
@@ -1997,19 +2137,53 @@ export const createReturn = async (input, user, ip) => {
       { session },
     );
 
-    // Update original sale status (partially vs fully returned)
+    // Update original sale status (partially vs fully returned) + delivery receivable offset
     const allItems = await SalesInvoiceItemModel.find({
       salesInvoiceId: origSale._id,
     }).session(session);
     const allReturned = allItems.every((i) => i.returnedQuantity >= i.quantity);
+    const invoiceUpdateSet = {
+      status: allReturned
+        ? SaleStatusEnum.FULLY_RETURNED
+        : SaleStatusEnum.PARTIALLY_RETURNED,
+    };
+    if (isDeliveryOrig) {
+      const nextUnpaid = retSettlement.nextUnpaidMinor;
+      const nextCollectionStatus =
+        nextUnpaid === 0
+          ? DeliveryCollectionStatusEnum.FULLY_COLLECTED
+          : (origSale.paidMinor ?? 0) > 0
+            ? DeliveryCollectionStatusEnum.PARTIALLY_COLLECTED
+            : DeliveryCollectionStatusEnum.PENDING_COLLECTION;
+      invoiceUpdateSet.unpaidMinor = nextUnpaid;
+      invoiceUpdateSet.collectionStatus = nextCollectionStatus;
+      invoiceUpdateSet.paymentStatus =
+        nextUnpaid === 0
+          ? SalePaymentStatusEnum.PAID
+          : (origSale.paidMinor ?? 0) > 0
+            ? SalePaymentStatusEnum.PARTIAL
+            : SalePaymentStatusEnum.UNPAID;
+      if (
+        origSale.deliveryStatus !== DeliveryStatusEnum.FAILED ||
+        !allReturned
+      ) {
+        invoiceUpdateSet.deliveryStatus = allReturned
+          ? DeliveryStatusEnum.RETURNED
+          : DeliveryStatusEnum.PARTIALLY_RETURNED;
+      }
+      if (nextUnpaid === 0 && !origSale.deliverySettledAt) {
+        invoiceUpdateSet.deliverySettledAt = new Date();
+      }
+      // If still has remaining unpaid balance on partial return, keep sale status pending_delivery
+      if (!allReturned && nextUnpaid > 0) {
+        invoiceUpdateSet.status = SaleStatusEnum.PENDING_DELIVERY;
+      }
+    }
     await SalesInvoiceModel.updateOne(
       { _id: origSale._id },
       {
-        $set: {
-          status: allReturned
-            ? SaleStatusEnum.FULLY_RETURNED
-            : SaleStatusEnum.PARTIALLY_RETURNED,
-        },
+        $set: invoiceUpdateSet,
+        $inc: { returnedValueMinor: totalRefundMinor },
       },
       { session },
     );
