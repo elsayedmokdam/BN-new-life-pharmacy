@@ -106,6 +106,27 @@ const purchaseInvoiceItemSchema = new mongoose.Schema(
       min: 0,
       validate: (v) => v == null || Number.isInteger(v),
     },
+    /** Per-pack trade discount off selling price for scanner-priced items (already reflected in unitPurchasePriceMinor). */
+    pharmacistDiscountMinor: {
+      type: Number,
+      min: 0,
+      validate: (v) => v == null || Number.isInteger(v),
+    },
+    pharmacistDiscountType: {
+      type: String,
+      enum: Object.values(DiscountTypeEnum),
+    },
+    /** Basis points (e.g., 2500 = 25.00%) for scanner-priced items. */
+    pharmacistDiscountPctBps: {
+      type: Number,
+      min: 0,
+      max: 10000,
+      validate: (v) => v == null || Number.isInteger(v),
+    },
+    pricingSource: {
+      type: String,
+      enum: ["barcode_scan", "manual", "ocr"],
+    },
     batchNumber: { type: String, required: true, trim: true, maxlength: 80 },
     expiryDate: { type: Date, required: true },
     createdBatchId: {

@@ -1,6 +1,7 @@
 import { z } from "zod";
-import { PackagingTypeEnum } from "../../common/enum/index.js";
+import { DiscountTypeEnum, PackagingTypeEnum } from "../../common/enum/index.js";
 import { generalValidationFields as f } from "../../common/validation.js";
+import { validateScannerItemPricing } from "../../modules/accounting/costing.calc.js";
 
 export const searchCatalogSchema = (lang) =>
   z.object({
@@ -59,6 +60,19 @@ export const confirmLinkMedicineSchema = (lang) =>
       defaultSellingPriceMinor: f
         .minor(lang, { min: 0, name: "Default selling price" })
         .optional(),
+      pharmacistDiscountMinor: f.optionalMinor(lang, {
+        min: 0,
+        name: "Pharmacist discount",
+      }),
+      pharmacistDiscountType: z
+        .enum(Object.values(DiscountTypeEnum))
+        .optional(),
+      pharmacistDiscountPctBps: f
+        .nonNegInt(lang, { max: 10000, name: "Discount percentage" })
+        .optional(),
+      pricingSource: z
+        .enum(["barcode_scan", "ocr_item", "manual"])
+        .optional(),
       defaultStripSellingPriceMinor: z
         .union([
           f.minor(lang, { min: 0, name: "Default strip selling price" }),
@@ -66,6 +80,29 @@ export const confirmLinkMedicineSchema = (lang) =>
         ])
         .optional(),
       minStockThreshold: f.nonNegInt(lang, { max: 100000 }).optional(),
+    })
+    .superRefine((body, ctx) => {
+      const isScannerPriced =
+        body.pricingSource === "barcode_scan" ||
+        body.pharmacistDiscountMinor !== undefined ||
+        body.pharmacistDiscountPctBps !== undefined;
+      if (!isScannerPriced) return;
+
+      try {
+        validateScannerItemPricing({
+          sellingPriceMinor: body.defaultSellingPriceMinor,
+          unitPurchasePriceMinor: body.defaultPurchasePriceMinor,
+          pharmacistDiscountMinor: body.pharmacistDiscountMinor,
+          pharmacistDiscountType: body.pharmacistDiscountType,
+          pharmacistDiscountPctBps: body.pharmacistDiscountPctBps,
+        });
+      } catch (err) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["defaultPurchasePriceMinor"],
+          message: err?.message || "Invalid scanner pricing",
+        });
+      }
     }),
     headers: f.header(),
   });

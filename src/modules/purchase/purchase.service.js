@@ -46,6 +46,7 @@ import {
   computePurchaseLine,
   computeStockStatus,
   computeWeightedAverageCost,
+  validateScannerItemPricing,
 } from "../accounting/costing.calc.js";
 import { refreshStockSummary } from "../accounting/fefo.service.js";
 import { getTenantSettings } from "../settings/settings.service.js";
@@ -80,13 +81,36 @@ const validateAndComputeItems = async (items, ownerId) => {
     const stripsPerPack = med?.isStripBased
       ? Math.max(2, med.stripsPerPack ?? 1)
       : 1;
-    const calc = computePurchaseLine({ ...item, stripsPerPack });
+    let normalizedItem = item;
+    if (
+      item.pricingSource === "barcode_scan" ||
+      item.pharmacistDiscountMinor !== undefined ||
+      item.pharmacistDiscountPctBps !== undefined
+    ) {
+      const resolvedPricing = validateScannerItemPricing({
+        sellingPriceMinor: item.sellingPriceMinor,
+        unitPurchasePriceMinor: item.unitPurchasePriceMinor,
+        pharmacistDiscountMinor: item.pharmacistDiscountMinor,
+        pharmacistDiscountType: item.pharmacistDiscountType,
+        pharmacistDiscountPctBps: item.pharmacistDiscountPctBps,
+      });
+      normalizedItem = {
+        ...item,
+        sellingPriceMinor: resolvedPricing.sellingPriceMinor,
+        unitPurchasePriceMinor: resolvedPricing.unitPurchasePriceMinor,
+        pharmacistDiscountMinor: resolvedPricing.pharmacistDiscountMinor,
+        pharmacistDiscountType: resolvedPricing.pharmacistDiscountType,
+        pharmacistDiscountPctBps: resolvedPricing.discountPctBps,
+        pricingSource: item.pricingSource ?? "barcode_scan",
+      };
+    }
+    const calc = computePurchaseLine({ ...normalizedItem, stripsPerPack });
     subtotalMinor += calc.lineGrossTotalMinor;
     discountMinor += calc.lineDiscountMinor;
     totalMinor += calc.lineNetTotalMinor;
     return {
-      ...item,
-      expiryDateObj: combineDateTime(item.expiryDate),
+      ...normalizedItem,
+      expiryDateObj: combineDateTime(normalizedItem.expiryDate),
       ...calc,
     };
   });
@@ -238,6 +262,16 @@ export const createPurchase = async (input, user, ip) => {
         lineNetTotalMinor: item.lineNetTotalMinor,
         effectiveUnitCostMinor: item.effectiveUnitCostMinor,
         sellingPriceMinor: item.sellingPriceMinor,
+        ...(item.pharmacistDiscountMinor !== undefined
+          ? { pharmacistDiscountMinor: item.pharmacistDiscountMinor }
+          : {}),
+        ...(item.pharmacistDiscountType
+          ? { pharmacistDiscountType: item.pharmacistDiscountType }
+          : {}),
+        ...(item.pharmacistDiscountPctBps !== undefined
+          ? { pharmacistDiscountPctBps: item.pharmacistDiscountPctBps }
+          : {}),
+        ...(item.pricingSource ? { pricingSource: item.pricingSource } : {}),
         batchNumber: item.batchNumber,
         expiryDate: item.expiryDateObj,
       })),
@@ -357,6 +391,16 @@ export const updatePurchase = async (id, patch, user, ip) => {
           lineNetTotalMinor: item.lineNetTotalMinor,
           effectiveUnitCostMinor: item.effectiveUnitCostMinor,
           sellingPriceMinor: item.sellingPriceMinor,
+          ...(item.pharmacistDiscountMinor !== undefined
+            ? { pharmacistDiscountMinor: item.pharmacistDiscountMinor }
+            : {}),
+          ...(item.pharmacistDiscountType
+            ? { pharmacistDiscountType: item.pharmacistDiscountType }
+            : {}),
+          ...(item.pharmacistDiscountPctBps !== undefined
+            ? { pharmacistDiscountPctBps: item.pharmacistDiscountPctBps }
+            : {}),
+          ...(item.pricingSource ? { pricingSource: item.pricingSource } : {}),
           batchNumber: item.batchNumber,
           expiryDate: item.expiryDateObj,
         })),

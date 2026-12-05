@@ -5,21 +5,69 @@ import {
   PurchaseSourceEnum,
   PurchaseStatusEnum,
 } from "../../common/enum/index.js";
+import { validateScannerItemPricing } from "../../modules/accounting/costing.calc.js";
 
 const purchaseItemSchema = (lang) =>
-  z.strictObject({
-    medicineId: f.mongoId(lang),
-    quantity: f.positiveInt(lang, { max: 1_000_000 }),
-    bonusQuantity: f.nonNegInt(lang, { max: 1_000_000 }).default(0),
-    unitPurchasePriceMinor: f.minor(lang, { min: 0, name: "Unit purchase price" }),
-    discountType: z
-      .enum(Object.values(DiscountTypeEnum))
-      .default(DiscountTypeEnum.PERCENT),
-    discountValue: f.nonNegInt(lang, { max: 100_000_000 }).default(0),
-    sellingPriceMinor: f.optionalMinor(lang, { min: 0, name: "Selling price" }),
-    batchNumber: z.string().trim().min(1).max(80),
-    expiryDate: f.date(lang),
-  });
+  z
+    .strictObject({
+      medicineId: f.mongoId(lang),
+      quantity: f.positiveInt(lang, { max: 1_000_000 }),
+      bonusQuantity: f.nonNegInt(lang, { max: 1_000_000 }).default(0),
+      unitPurchasePriceMinor: f
+        .minor(lang, { min: 0, name: "Unit purchase price" })
+        .optional(),
+      discountType: z
+        .enum(Object.values(DiscountTypeEnum))
+        .default(DiscountTypeEnum.PERCENT),
+      discountValue: f.nonNegInt(lang, { max: 100_000_000 }).default(0),
+      sellingPriceMinor: f.optionalMinor(lang, { min: 0, name: "Selling price" }),
+      pharmacistDiscountMinor: f.optionalMinor(lang, {
+        min: 0,
+        name: "Pharmacist discount",
+      }),
+      pharmacistDiscountType: z
+        .enum(Object.values(DiscountTypeEnum))
+        .optional(),
+      pharmacistDiscountPctBps: f
+        .nonNegInt(lang, { max: 10000, name: "Discount percentage" })
+        .optional(),
+      pricingSource: z.enum(["barcode_scan", "manual", "ocr"]).optional(),
+      batchNumber: z.string().trim().min(1).max(80),
+      expiryDate: f.date(lang),
+    })
+    .superRefine((item, ctx) => {
+      const isScannerPriced =
+        item.pricingSource === "barcode_scan" ||
+        item.pharmacistDiscountMinor !== undefined ||
+        item.pharmacistDiscountPctBps !== undefined;
+
+      if (!isScannerPriced) {
+        if (item.unitPurchasePriceMinor === undefined) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ["unitPurchasePriceMinor"],
+            message: "Unit purchase price is required",
+          });
+        }
+        return;
+      }
+
+      try {
+        validateScannerItemPricing({
+          sellingPriceMinor: item.sellingPriceMinor,
+          unitPurchasePriceMinor: item.unitPurchasePriceMinor,
+          pharmacistDiscountMinor: item.pharmacistDiscountMinor,
+          pharmacistDiscountType: item.pharmacistDiscountType,
+          pharmacistDiscountPctBps: item.pharmacistDiscountPctBps,
+        });
+      } catch (err) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["unitPurchasePriceMinor"],
+          message: err?.message || "Invalid scanner pricing",
+        });
+      }
+    });
 
 export const listPurchasesSchema = (lang) =>
   z.object({

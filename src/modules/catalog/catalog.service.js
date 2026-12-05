@@ -37,6 +37,7 @@ import {
   normalizePackagingInput,
 } from "../medicine/packaging.util.js";
 import { normalizeReferenceText, parseEgDrugsRecords } from "./catalog.parser.js";
+import { validateScannerItemPricing } from "../accounting/costing.calc.js";
 
 const CHUNK_SIZE = 1000;
 
@@ -360,6 +361,28 @@ export const confirmAndLinkCatalogMedicine = async (input, user, ip) => {
   const ownerId = isGlobal ? null : user.ownerId;
   if (!isGlobal && !ownerId) {
     throw ForbiddenException({ message: "Tenant context is required" });
+  }
+
+  if (
+    input.pricingSource === "barcode_scan" ||
+    input.pharmacistDiscountMinor !== undefined ||
+    input.pharmacistDiscountPctBps !== undefined
+  ) {
+    const resolvedPricing = validateScannerItemPricing({
+      sellingPriceMinor: input.defaultSellingPriceMinor,
+      unitPurchasePriceMinor: input.defaultPurchasePriceMinor,
+      pharmacistDiscountMinor: input.pharmacistDiscountMinor,
+      pharmacistDiscountType: input.pharmacistDiscountType,
+      pharmacistDiscountPctBps: input.pharmacistDiscountPctBps,
+    });
+    input = {
+      ...input,
+      defaultSellingPriceMinor: resolvedPricing.sellingPriceMinor,
+      defaultPurchasePriceMinor: resolvedPricing.unitPurchasePriceMinor,
+      pharmacistDiscountMinor: resolvedPricing.pharmacistDiscountMinor,
+      pharmacistDiscountType: resolvedPricing.pharmacistDiscountType,
+      pharmacistDiscountPctBps: resolvedPricing.discountPctBps,
+    };
   }
 
   const catalogScope = isGlobal
