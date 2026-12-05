@@ -117,9 +117,26 @@ export const computeRunningLedgerBalances = (
   };
 };
 
+const isDuplicateKeyOnlyError = (err) => {
+  if (!err) return false;
+  if (Array.isArray(err.writeErrors) && err.writeErrors.length > 0) {
+    return err.writeErrors.every(
+      (we) => (we?.code ?? we?.err?.code) === 11000,
+    );
+  }
+  return err.code === 11000;
+};
+
+const ledgerKeyOf = (sourceType, sourceId, type) =>
+  `${sourceType}:${String(sourceId)}:${type}`;
+
 /**
  * Idempotently appends a single immutable entry into `SupplierLedgerModel`
- * (safe inside transactions and retries thanks to unique index on ownerId+sourceType+sourceId+type).
+ * using append-only read-before-insert (never mutation/upsert queries).
+ *
+ * Inside a MongoDB transaction (`session` present), duplicate-key errors abort
+ * the server-side transaction, so we NEVER swallow a 11000 error and continue
+ * using the same session.
  */
 export const appendSupplierLedgerEntry = async ({
   session = null,
@@ -138,156 +155,161 @@ export const appendSupplierLedgerEntry = async ({
   performedBy = null,
 }) => {
   if (!deltaMinor) return null;
-  const opts = { upsert: true, new: true };
-  if (session) opts.session = session;
-  return SupplierLedgerModel.findOneAndUpdate(
-    { ownerId, sourceType, sourceId, type },
-    {
-      $setOnInsert: {
-        ownerId,
-        branchId,
-        supplierId,
-        type,
-        deltaMinor,
-        sourceType,
-        sourceId,
-        referenceNumber,
-        paymentMethod,
-        receiptFileId,
-        description,
-        occurredAt,
-        performedBy,
-      },
-    },
-    opts,
-  );
+
+  const key = { ownerId, sourceType, sourceId, type };
+  const existingQuery = SupplierLedgerModel.findOne(key);
+  if (session) existingQuery.session(session);
+  const existing = await existingQuery;
+  if (existing) return existing;
+
+  const doc = {
+    ownerId,
+    branchId,
+    supplierId,
+    type,
+    deltaMinor,
+    sourceType,
+    sourceId,
+    referenceNumber,
+    paymentMethod,
+    receiptFileId,
+    description,
+    occurredAt,
+    performedBy,
+  };
+
+  try {
+    const [created] = await SupplierLedgerModel.create(
+      [doc],
+      session ? { session } : {},
+    );
+    return created;
+  } catch (err) {
+    if (!session && err?.code === 11000) {
+      return SupplierLedgerModel.findOne(key);
+    }
+    throw err;
+  }
 };
 
 /**
- * Idempotent backfill of pre-existing approved purchases, approved purchase returns,
- * and standalone supplier credits (NEVER double-counts purchase returns that have a linked SupplierCredit).
+ * Idempotent append-only backfill of pre-existing approved purchases, approved
+ * purchase returns, and standalone supplier credits (NEVER double-counts
+ * purchase returns that have a linked SupplierCredit, and NEVER issues update/upsert
+ * mutations against the immutable `supplier_ledger` collection).
  */
 export const backfillSupplierLedgerForSupplier = async (
   ownerId,
   supplierId,
 ) => {
-  const [purchases, returns, standaloneCredits] = await Promise.all([
-    PurchaseInvoiceModel.find({
-      ownerId,
-      supplierId,
-      status: PurchaseStatusEnum.APPROVED,
-    })
-      .select("_id branchId invoiceNumber totalMinor approvedAt invoiceDate createdAt approvedBy")
-      .lean(),
-    PurchaseReturnModel.find({
-      ownerId,
-      supplierId,
-      status: PurchaseReturnStatusEnum.APPROVED,
-    })
-      .select("_id branchId returnNumber totalAmountMinor approvedAt createdAt approvedBy reason")
-      .lean(),
-    SupplierCreditModel.find({
-      ownerId,
-      supplierId,
-      purchaseReturnId: null,
-    })
-      .select("_id branchId creditNumber amountMinor createdAt createdBy notes")
-      .lean(),
-  ]);
+  const [purchases, returns, standaloneCredits, existingEntries] =
+    await Promise.all([
+      PurchaseInvoiceModel.find({
+        ownerId,
+        supplierId,
+        status: PurchaseStatusEnum.APPROVED,
+      })
+        .select(
+          "_id branchId invoiceNumber totalMinor approvedAt invoiceDate createdAt approvedBy",
+        )
+        .lean(),
+      PurchaseReturnModel.find({
+        ownerId,
+        supplierId,
+        status: PurchaseReturnStatusEnum.APPROVED,
+      })
+        .select(
+          "_id branchId returnNumber totalAmountMinor approvedAt createdAt approvedBy reason",
+        )
+        .lean(),
+      SupplierCreditModel.find({
+        ownerId,
+        supplierId,
+        purchaseReturnId: null,
+      })
+        .select("_id branchId creditNumber amountMinor createdAt createdBy notes")
+        .lean(),
+      SupplierLedgerModel.find({
+        ownerId,
+        supplierId,
+        sourceType: {
+          $in: ["purchase_invoice", "purchase_return", "supplier_credit"],
+        },
+      })
+        .select("sourceType sourceId type")
+        .lean(),
+    ]);
 
-  const ops = [];
+  const existingKeys = new Set(
+    existingEntries.map((e) => ledgerKeyOf(e.sourceType, e.sourceId, e.type)),
+  );
+  const docsToInsert = [];
+  const enqueueIfMissing = (doc) => {
+    const k = ledgerKeyOf(doc.sourceType, doc.sourceId, doc.type);
+    if (existingKeys.has(k)) return;
+    existingKeys.add(k);
+    docsToInsert.push(doc);
+  };
+
   for (const p of purchases) {
     if (!p.totalMinor) continue;
-    ops.push({
-      updateOne: {
-        filter: {
-          ownerId,
-          sourceType: "purchase_invoice",
-          sourceId: p._id,
-          type: SupplierLedgerTypeEnum.PURCHASE_APPROVED,
-        },
-        update: {
-          $setOnInsert: {
-            ownerId,
-            branchId: p.branchId ?? null,
-            supplierId,
-            type: SupplierLedgerTypeEnum.PURCHASE_APPROVED,
-            deltaMinor: p.totalMinor,
-            sourceType: "purchase_invoice",
-            sourceId: p._id,
-            referenceNumber: p.invoiceNumber,
-            description: `Purchase invoice ${p.invoiceNumber}`,
-            occurredAt: p.approvedAt || p.invoiceDate || p.createdAt,
-            performedBy: p.approvedBy ?? null,
-          },
-        },
-        upsert: true,
-      },
+    enqueueIfMissing({
+      ownerId,
+      branchId: p.branchId ?? null,
+      supplierId,
+      type: SupplierLedgerTypeEnum.PURCHASE_APPROVED,
+      deltaMinor: p.totalMinor,
+      sourceType: "purchase_invoice",
+      sourceId: p._id,
+      referenceNumber: p.invoiceNumber,
+      description: `Purchase invoice ${p.invoiceNumber}`,
+      occurredAt: p.approvedAt || p.invoiceDate || p.createdAt,
+      performedBy: p.approvedBy ?? null,
     });
   }
 
   for (const r of returns) {
     if (!r.totalAmountMinor) continue;
-    ops.push({
-      updateOne: {
-        filter: {
-          ownerId,
-          sourceType: "purchase_return",
-          sourceId: r._id,
-          type: SupplierLedgerTypeEnum.PURCHASE_RETURN_APPROVED,
-        },
-        update: {
-          $setOnInsert: {
-            ownerId,
-            branchId: r.branchId ?? null,
-            supplierId,
-            type: SupplierLedgerTypeEnum.PURCHASE_RETURN_APPROVED,
-            deltaMinor: -r.totalAmountMinor,
-            sourceType: "purchase_return",
-            sourceId: r._id,
-            referenceNumber: r.returnNumber,
-            description: `Purchase return ${r.returnNumber}${r.reason ? `: ${r.reason}` : ""}`,
-            occurredAt: r.approvedAt || r.createdAt,
-            performedBy: r.approvedBy ?? null,
-          },
-        },
-        upsert: true,
-      },
+    enqueueIfMissing({
+      ownerId,
+      branchId: r.branchId ?? null,
+      supplierId,
+      type: SupplierLedgerTypeEnum.PURCHASE_RETURN_APPROVED,
+      deltaMinor: -r.totalAmountMinor,
+      sourceType: "purchase_return",
+      sourceId: r._id,
+      referenceNumber: r.returnNumber,
+      description: `Purchase return ${r.returnNumber}${r.reason ? `: ${r.reason}` : ""}`,
+      occurredAt: r.approvedAt || r.createdAt,
+      performedBy: r.approvedBy ?? null,
     });
   }
 
   for (const c of standaloneCredits) {
     if (!c.amountMinor) continue;
-    ops.push({
-      updateOne: {
-        filter: {
-          ownerId,
-          sourceType: "supplier_credit",
-          sourceId: c._id,
-          type: SupplierLedgerTypeEnum.CREDIT_ADJUSTMENT,
-        },
-        update: {
-          $setOnInsert: {
-            ownerId,
-            branchId: c.branchId ?? null,
-            supplierId,
-            type: SupplierLedgerTypeEnum.CREDIT_ADJUSTMENT,
-            deltaMinor: -c.amountMinor,
-            sourceType: "supplier_credit",
-            sourceId: c._id,
-            referenceNumber: c.creditNumber,
-            description: c.notes || `Supplier credit ${c.creditNumber}`,
-            occurredAt: c.createdAt,
-            performedBy: c.createdBy ?? null,
-          },
-        },
-        upsert: true,
-      },
+    enqueueIfMissing({
+      ownerId,
+      branchId: c.branchId ?? null,
+      supplierId,
+      type: SupplierLedgerTypeEnum.CREDIT_ADJUSTMENT,
+      deltaMinor: -c.amountMinor,
+      sourceType: "supplier_credit",
+      sourceId: c._id,
+      referenceNumber: c.creditNumber,
+      description: c.notes || `Supplier credit ${c.creditNumber}`,
+      occurredAt: c.createdAt,
+      performedBy: c.createdBy ?? null,
     });
   }
 
-  if (ops.length) {
-    await SupplierLedgerModel.bulkWrite(ops, { ordered: false }).catch(() => {});
+  if (!docsToInsert.length) return;
+
+  try {
+    await SupplierLedgerModel.insertMany(docsToInsert, { ordered: false });
+  } catch (err) {
+    if (!isDuplicateKeyOnlyError(err)) {
+      throw err;
+    }
   }
 };
 
