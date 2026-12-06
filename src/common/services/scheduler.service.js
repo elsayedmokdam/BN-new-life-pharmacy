@@ -22,8 +22,9 @@ import {
   recoverStaleForecasts,
   runScheduledForecastRefresh,
 } from "../../modules/inventory/forecasting.service.js";
+import { purgeExpiredPrescriptionImages } from "../../modules/prescription/prescription.service.js";
 
-export const SUBSCRIPTION_REMINDER_INTERVALS = [10, 5, 1];
+export const SUBSCRIPTION_REMINDER_INTERVALS = [10, 5, 1, 0];
 const WORKER_ID = `${os.hostname()}:${process.pid}`;
 
 /**
@@ -42,23 +43,24 @@ export const computeRemainingSubscriptionDays = (
 };
 
 /**
- * Picks the exact reminder interval (10, 5, or 1) that is due and has NOT yet
- * been sent for this subscription's current `expiresAt`.
- * Returns `null` if already sent, expired (<= 0), or more than 10 days remain.
+ * Picks the exact reminder interval (10, 5, 1, or 0 for on-expiration) that is due
+ * and has NOT yet been sent for this subscription's current `expiresAt`.
+ * Returns `null` if already sent or more than 10 days remain.
  */
 export const resolveSubscriptionReminderInterval = (
   remainingDays,
   sentReminderIntervals = [],
   expiresAt,
 ) => {
-  if (remainingDays <= 0 || remainingDays > 10) return null;
+  if (remainingDays > 10) return null;
 
   let dueInterval = null;
-  if (remainingDays <= 1) dueInterval = 1;
+  if (remainingDays <= 0) dueInterval = 0;
+  else if (remainingDays <= 1) dueInterval = 1;
   else if (remainingDays <= 5) dueInterval = 5;
   else if (remainingDays <= 10) dueInterval = 10;
 
-  if (!dueInterval) return null;
+  if (dueInterval === null) return null;
 
   const expTime = new Date(expiresAt).getTime();
   const alreadySent = (sentReminderIntervals || []).some(
@@ -95,13 +97,20 @@ export const acquireSchedulerLock = async (jobKey, ttlMs) => {
 };
 
 export const checkSubscriptionExpirations = async (now = new Date()) => {
-  // Query slightly wider than 10 days (12 days) to accommodate all timezones safely
+  // Query 2 days back (for on-expiration intervalDays=0) through 12 days ahead (timezone-safe for 10d)
+  const pastWindow = new Date(now.getTime() - 2 * 86_400_000);
   const horizon = new Date(now.getTime() + 12 * 86_400_000);
 
-  // Only ACTIVE subscriptions (excludes suspended, expired, grace_period, or renewed beyond 12d)
+  // Exclude manually suspended subscriptions
   const candidates = await SubscriptionModel.find({
-    status: SubscriptionStatusEnum.ACTIVE,
-    expiresAt: { $gt: now, $lte: horizon },
+    status: {
+      $in: [
+        SubscriptionStatusEnum.ACTIVE,
+        SubscriptionStatusEnum.GRACE_PERIOD,
+        SubscriptionStatusEnum.EXPIRED,
+      ],
+    },
+    expiresAt: { $gte: pastWindow, $lte: horizon },
   });
 
   if (!candidates.length) return { sent: 0 };
@@ -130,20 +139,23 @@ export const checkSubscriptionExpirations = async (now = new Date()) => {
       sub.sentReminderIntervals,
       sub.expiresAt,
     );
-    if (!intervalDays) continue;
+    if (intervalDays === null) continue;
 
     const expDateStr = DateTime.fromJSDate(new Date(sub.expiresAt), {
       zone: tz,
     }).toISODate();
     const planName = sub.planSnapshot?.name || "Pharmacy Plan";
-    const severity = intervalDays === 1 ? "critical" : "warning";
-    const alertKey = `sub_expiring:${sub._id}:${intervalDays}d:${expDateStr}`;
+    const isExpiredNow = intervalDays === 0;
+    const severity = isExpiredNow || intervalDays === 1 ? "critical" : "warning";
+    const alertKey = isExpiredNow
+      ? `sub_expired:${sub._id}:${expDateStr}`
+      : `sub_expiring:${sub._id}:${intervalDays}d:${expDateStr}`;
 
     // Atomically claim this interval before dispatching to eliminate race duplicates
     const claimed = await SubscriptionModel.findOneAndUpdate(
       {
         _id: sub._id,
-        status: SubscriptionStatusEnum.ACTIVE,
+        status: { $ne: SubscriptionStatusEnum.SUSPENDED },
         expiresAt: sub.expiresAt,
         sentReminderIntervals: {
           $not: {
@@ -171,13 +183,23 @@ export const checkSubscriptionExpirations = async (now = new Date()) => {
 
     await notifyOwner({
       ownerId: sub.ownerId,
-      type: NotificationTypeEnum.SUBSCRIPTION_EXPIRING,
+      type: isExpiredNow
+        ? NotificationTypeEnum.SUBSCRIPTION_EXPIRED
+        : NotificationTypeEnum.SUBSCRIPTION_EXPIRING,
       preferenceKey: "subscriptionAlerts",
       alertKey,
-      title: `${pharmacyName ? `[${pharmacyName}] ` : ""}Subscription Expiring in ${remainingDays} Day(s) — ${planName}`,
-      titleAr: `${pharmacyName ? `[${pharmacyName}] ` : ""}تنبيه: اشتراكك (${planName}) ينتهي خلال ${remainingDays} يوم`,
-      message: `${pharmacyName ? `${pharmacyName}: ` : ""}Your "${planName}" subscription expires on ${expDateStr} (${remainingDays} day(s) remaining). Please contact Platform Administration to renew your subscription before service interruption.`,
-      messageAr: `${pharmacyName ? `${pharmacyName}: ` : ""}اشتراكك في باقة "${planName}" ينتهي بتاريخ ${expDateStr} (المتبقي ${remainingDays} يوم). يرجى التواصل مع إدارة المنصة لتجديد الاشتراك قبل توقف الخدمة.`,
+      title: isExpiredNow
+        ? `${pharmacyName ? `[${pharmacyName}] ` : ""}Subscription Expired — ${planName}`
+        : `${pharmacyName ? `[${pharmacyName}] ` : ""}Subscription Expiring in ${remainingDays} Day(s) — ${planName}`,
+      titleAr: isExpiredNow
+        ? `${pharmacyName ? `[${pharmacyName}] ` : ""}انتهى اشتراكك — ${planName}`
+        : `${pharmacyName ? `[${pharmacyName}] ` : ""}تنبيه: اشتراكك (${planName}) ينتهي خلال ${remainingDays} يوم`,
+      message: isExpiredNow
+        ? `${pharmacyName ? `${pharmacyName}: ` : ""}Your "${planName}" subscription expired on ${expDateStr}. Please contact Platform Administration or submit a renewal request from your Subscription page to avoid service disruption.`
+        : `${pharmacyName ? `${pharmacyName}: ` : ""}Your "${planName}" subscription expires on ${expDateStr} (${remainingDays} day(s) remaining). Please contact Platform Administration to renew your subscription before service interruption.`,
+      messageAr: isExpiredNow
+        ? `${pharmacyName ? `${pharmacyName}: ` : ""}انتهى اشتراكك في باقة "${planName}" بتاريخ ${expDateStr}. يرجى التواصل مع إدارة المنصة أو تقديم طلب تجديد من صفحة الاشتراك لتجنب توقف الخدمة.`
+        : `${pharmacyName ? `${pharmacyName}: ` : ""}اشتراكك في باقة "${planName}" ينتهي بتاريخ ${expDateStr} (المتبقي ${remainingDays} يوم). يرجى التواصل مع إدارة المنصة لتجديد الاشتراك قبل توقف الخدمة.`,
       severity,
       actionUrl: "/owner/subscription",
       metadata: {
@@ -237,6 +259,17 @@ export const runScheduledChecks = async () => {
   if (forecastLocked) {
     await runScheduledForecastRefresh().catch((e) =>
       console.error("Scheduled 6h forecast refresh failed:", e.message),
+    );
+  }
+
+  // Daily 30-day prescription image & sensitive identifying data retention purge (cluster-locked)
+  const rxPurgeLocked = await acquireSchedulerLock(
+    "prescription_retention_daily_purge",
+    23 * 60 * 60 * 1000,
+  );
+  if (rxPurgeLocked) {
+    await purgeExpiredPrescriptionImages(new Date()).catch((e) =>
+      console.error("Prescription retention purge failed:", e.message),
     );
   }
 };

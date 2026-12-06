@@ -21,6 +21,7 @@ import {
 } from "../../common/enum/index.js";
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   NotFoundException,
 } from "../../common/exceptions/index.js";
@@ -51,6 +52,7 @@ import {
   MedicineModel,
   nextSequence,
   PharmacyStockModel,
+  PrescriptionScanModel,
   ReturnInspectionModel,
   SalePaymentModel,
   SalesInvoiceItemModel,
@@ -847,6 +849,9 @@ export const createSale = async (input, user, ip) => {
               ]
             : [],
           notes: input.notes,
+          ...(input.prescriptionScanId
+            ? { prescriptionScanId: input.prescriptionScanId }
+            : {}),
           idempotencyKey: input.idempotencyKey,
           cashierId: user._id,
           soldAt: now,
@@ -854,6 +859,30 @@ export const createSale = async (input, user, ip) => {
       ],
       { session },
     );
+
+    if (input.prescriptionScanId) {
+      const linkedScan = await PrescriptionScanModel.findOneAndUpdate(
+        {
+          _id: input.prescriptionScanId,
+          ownerId: user.ownerId,
+          branchId: input.branchId,
+          salesInvoiceId: null,
+        },
+        {
+          $set: {
+            salesInvoiceId: sale._id,
+            status: "invoiced",
+          },
+        },
+        { new: true, session },
+      );
+      if (!linkedScan) {
+        throw ConflictException({
+          message:
+            "This prescription scan is invalid or has already been converted to a sales invoice",
+        });
+      }
+    }
 
     await SalesInvoiceItemModel.create(
       preparedItems.map((it) => ({

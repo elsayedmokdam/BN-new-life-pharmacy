@@ -23,6 +23,7 @@ export const PERMISSION_CATEGORIES = [
     permissions: [
       { key: "canAccessPos", default: true },
       { key: "canCreateSales", default: true },
+      { key: "canUseAiPrescriptionScanner", default: true },
       { key: "canApplyDiscounts", default: false },
       { key: "canApproveDiscounts", default: false },
       { key: "canRecordMultiMethodPayments", default: true },
@@ -105,6 +106,35 @@ export const PERMISSION_CATEGORIES = [
 export const BOOLEAN_PERMISSION_KEYS = PERMISSION_CATEGORIES.flatMap((c) =>
   c.permissions.map((p) => p.key),
 );
+
+export const DEFAULT_PERMISSION_MAP = Object.freeze(
+  PERMISSION_CATEGORIES.reduce(
+    (acc, cat) => {
+      for (const p of cat.permissions) {
+        acc[p.key] = p.default;
+      }
+      return acc;
+    },
+    { maxDiscountBps: 0 },
+  ),
+);
+
+/**
+ * Resolves effective staff permissions while preserving explicit `false` values.
+ * Only fills keys that are `undefined` on legacy `.lean()` staff documents using
+ * the project's canonical permission defaults.
+ */
+export const resolveEffectivePermissions = (rawPermissions = {}) => {
+  const resolved = { ...DEFAULT_PERMISSION_MAP };
+  if (rawPermissions && typeof rawPermissions === "object") {
+    for (const [key, val] of Object.entries(rawPermissions)) {
+      if (val !== undefined) {
+        resolved[key] = val;
+      }
+    }
+  }
+  return resolved;
+};
 
 export const buildMongoosePermissionFields = () => {
   const fields = {

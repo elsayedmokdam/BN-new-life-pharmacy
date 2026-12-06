@@ -7,6 +7,8 @@ const featuresSchema = new mongoose.Schema(
     ocr: { type: Boolean, default: true },
     whatsapp: { type: Boolean, default: true },
     multiBranchAnalytics: { type: Boolean, default: true },
+    aiPrescriptionScanner: { type: Boolean, default: false },
+    medicineProfitabilityAnalytics: { type: Boolean, default: false },
   },
   { _id: false },
 );
@@ -56,6 +58,12 @@ const subscriptionPlanSchema = new mongoose.Schema(
     monthlyOcrQuota: {
       type: Number,
       default: 100,
+      min: 0,
+      validate: Number.isInteger,
+    },
+    monthlyPrescriptionAiQuota: {
+      type: Number,
+      default: 150,
       min: 0,
       validate: Number.isInteger,
     },

@@ -3,7 +3,7 @@ import { ActivityActionEnum, RoleEnum } from "../../common/enum/index.js";
 import { BadRequestException } from "../../common/exceptions/index.js";
 import { logActivity } from "../../common/services/activity.service.js";
 import { ALLOWED_LOGO_MIMES } from "../../common/utils/imageDimensions.util.js";
-import { successResponse } from "../../common/utils/index.js";
+import { generateRateLimiter, successResponse } from "../../common/utils/index.js";
 import {
   authenticationMiddleware as authentication,
   authorizationMiddleware as authorization,
@@ -15,6 +15,7 @@ import {
   updateBusinessSettingsSchema,
   updateInventorySettingsSchema,
   updatePharmacyProfileSchema,
+  updatePlatformContactSchema,
   updatePlatformSettingsSchema,
 } from "../../schema/settings/settings.schema.js";
 import { SettingModel } from "../../DB/models/index.js";
@@ -26,6 +27,11 @@ import {
   uploadPharmacyLogo,
 } from "./branding.service.js";
 import {
+  getAdminPlatformContact,
+  getPublicPlatformContact,
+  updatePlatformContact,
+} from "./platformContact.service.js";
+import {
   DEFAULT_FORECASTING_CONFIG,
 } from "../inventory/forecasting.calc.js";
 import { recalculateForecastsForOwner } from "../inventory/forecasting.service.js";
@@ -35,7 +41,43 @@ import {
 } from "./settings.service.js";
 
 const router = Router();
+
+// Strictly public-only contact channels for Sign-In page (controlled by showOnSignInPage)
+router.get(
+  "/public/contact",
+  generateRateLimiter({ ttl: 5, limit: 120 }),
+  async (req, res) =>
+    successResponse({
+      res,
+      data: await getPublicPlatformContact({ forSignIn: true }),
+    }),
+);
+
 router.use(authentication());
+
+router.get(
+  "/platform/contact",
+  authorization(RoleEnum.SUPER_ADMIN, RoleEnum.OWNER, RoleEnum.STAFF),
+  async (req, res) => {
+    const data =
+      req.user.role === RoleEnum.SUPER_ADMIN
+        ? await getAdminPlatformContact()
+        : await getPublicPlatformContact({ forSignIn: false });
+    return successResponse({ res, data });
+  },
+);
+
+router.patch(
+  "/platform/contact",
+  authorization(RoleEnum.SUPER_ADMIN),
+  validation(updatePlatformContactSchema),
+  async (req, res) =>
+    successResponse({
+      res,
+      message: "Platform contact settings updated",
+      data: await updatePlatformContact(req.validated.body, req.user, req.ip),
+    }),
+);
 
 router.get("/platform", authorization(RoleEnum.SUPER_ADMIN), async (req, res) =>
   successResponse({ res, data: await getPlatformSettings() }),

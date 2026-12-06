@@ -1,5 +1,5 @@
 import mongoose from "mongoose";
-import { DiscountTypeEnum } from "../../common/enum/index.js";
+import { DiscountTypeEnum, MedicineRankEnum } from "../../common/enum/index.js";
 
 const purchaseInvoiceItemSchema = new mongoose.Schema(
   {
@@ -126,6 +126,18 @@ const purchaseInvoiceItemSchema = new mongoose.Schema(
     pricingSource: {
       type: String,
       enum: ["barcode_scan", "manual", "ocr"],
+    },
+    /** Effective supplier discount in basis points (100 = 1.00%) using net cost / (paid + bonus). */
+    effectiveDiscountPctBps: {
+      type: Number,
+      default: null,
+      validate: (v) => v == null || Number.isInteger(v),
+    },
+    /** Owner-only purchase discount rank snapshot at purchase time (diamond | gold | silver | bronze). */
+    purchaseDiscountRank: {
+      type: String,
+      enum: [...Object.values(MedicineRankEnum), null],
+      default: null,
     },
     batchNumber: { type: String, required: true, trim: true, maxlength: 80 },
     expiryDate: { type: Date, required: true },

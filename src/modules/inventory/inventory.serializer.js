@@ -60,6 +60,8 @@ export const serializeStockRow = (row, role) => {
   if (role === RoleEnum.OWNER) {
     base.weightedAvgCostMinor = row.weightedAvgCostMinor;
     base.inventoryValueMinor = row.availableQuantity * row.weightedAvgCostMinor;
+    base.activeWeightedDiscountPctBps = row.activeWeightedDiscountPctBps ?? null;
+    base.activeDiscountRank = row.activeDiscountRank ?? null;
   }
   return base;
 };
@@ -115,6 +117,9 @@ export const serializeBatchRow = (batch, role) => {
     base.effectiveUnitCostMinor = batch.effectiveUnitCostMinor;
     base.remainingValueMinor =
       batch.remainingQuantity * batch.effectiveUnitCostMinor;
+    base.sellingPriceSnapshotMinor = batch.sellingPriceSnapshotMinor ?? null;
+    base.purchaseDiscountPctBps = batch.purchaseDiscountPctBps ?? null;
+    base.purchaseDiscountRank = batch.purchaseDiscountRank ?? null;
   }
   return base;
 };

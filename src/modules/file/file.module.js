@@ -1,11 +1,20 @@
 import { Router } from "express";
 import { existsSync } from "node:fs";
-import { RoleEnum } from "../../common/enum/index.js";
+import {
+  ActivityActionEnum,
+  FileCategoryEnum,
+  RoleEnum,
+} from "../../common/enum/index.js";
 import {
   ForbiddenException,
   NotFoundException,
 } from "../../common/exceptions/index.js";
-import { FileModel } from "../../DB/models/index.js";
+import { logActivity } from "../../common/services/activity.service.js";
+import {
+  FileModel,
+  PrescriptionScanModel,
+  SupportTicketModel,
+} from "../../DB/models/index.js";
 import {
   authenticationMiddleware as authentication,
   resolvePrivateFilePath,
@@ -20,15 +29,76 @@ router.get("/:id", validation(idSchema), async (req, res) => {
   const file = await FileModel.findById(req.validated.params.id).lean();
   if (!file) throw NotFoundException({ message: "File not found" });
 
-  // Tenant isolation check on private file downloads
+  // Tenant & role isolation check on private file downloads
   if (req.user.role === RoleEnum.SUPER_ADMIN) {
-    if (file.category !== "subscription_voucher") {
+    if (file.category === FileCategoryEnum.SUBSCRIPTION_VOUCHER) {
+      // Allowed: platform subscription cash voucher
+    } else if (file.category === FileCategoryEnum.SUPPORT_ATTACHMENT) {
+      const linked = await SupportTicketModel.exists({
+        "messages.attachmentFileIds": file._id,
+      });
+      if (!linked) {
+        throw ForbiddenException({
+          message: "Super Admin can only access attachments linked to support tickets",
+        });
+      }
+    } else {
       throw ForbiddenException({
         message: "Super Admin cannot access private pharmacy documents",
       });
     }
-  } else if (String(file.ownerId) !== String(req.user.ownerId)) {
-    throw ForbiddenException({ message: "Access to this file is denied" });
+  } else {
+    if (String(file.ownerId) !== String(req.user.ownerId)) {
+      throw ForbiddenException({ message: "Access to this file is denied" });
+    }
+    // Staff must never download owner-only billing vouchers or support ticket attachments
+    if (
+      req.user.role === RoleEnum.STAFF &&
+      (file.category === FileCategoryEnum.SUBSCRIPTION_VOUCHER ||
+        file.category === FileCategoryEnum.SUPPORT_ATTACHMENT)
+    ) {
+      throw ForbiddenException({
+        message: "Only the pharmacy owner can access this document",
+      });
+    }
+  }
+
+  // Strict privacy & branch isolation for patient prescription images
+  if (file.category === FileCategoryEnum.PRESCRIPTION) {
+    const scan = await PrescriptionScanModel.findOne({
+      fileId: file._id,
+      ownerId: req.user.ownerId,
+    })
+      .select("_id branchId imagePurgedAt")
+      .lean();
+
+    if (!scan || scan.imagePurgedAt) {
+      throw NotFoundException({ message: "Prescription image is no longer available" });
+    }
+
+    if (req.user.role === RoleEnum.STAFF) {
+      if (req.user.permissions?.canUseAiPrescriptionScanner !== true) {
+        throw ForbiddenException({
+          message: "You do not have permission to access prescription images",
+        });
+      }
+      if (!req.user.assignedBranchIds.includes(String(scan.branchId))) {
+        throw ForbiddenException({
+          message: "You are not assigned to the branch for this prescription",
+        });
+      }
+    }
+
+    await logActivity({
+      userId: req.user._id,
+      ownerId: req.user.ownerId,
+      branchId: scan.branchId,
+      action: ActivityActionEnum.PRESCRIPTION_IMAGE_ACCESSED,
+      entityType: "prescription_scan",
+      entityId: scan._id,
+      newValues: { fileId: file._id },
+      ip: req.ip,
+    });
   }
 
   const fullPath = resolvePrivateFilePath(file);
@@ -39,7 +109,12 @@ router.get("/:id", validation(idSchema), async (req, res) => {
   res.setHeader("Content-Type", file.mimeType);
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("Content-Disposition", "inline");
-  res.setHeader("Cache-Control", "private, max-age=300");
+  res.setHeader(
+    "Cache-Control",
+    file.category === FileCategoryEnum.PRESCRIPTION
+      ? "private, no-store"
+      : "private, max-age=300",
+  );
   res.sendFile(fullPath);
 });
 

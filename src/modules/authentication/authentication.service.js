@@ -14,6 +14,7 @@ import {
   RoleEnum,
   UserStatusEnum,
 } from "../../common/enum/index.js";
+import { resolveEffectivePermissions } from "../../common/permissions.catalog.js";
 import {
   BadRequestException,
   ForbiddenException,
@@ -77,7 +78,10 @@ export const publicUser = (u) => ({
   role: u.role,
   ownerId: u.ownerId ?? null,
   status: u.status,
-  permissions: u.role === RoleEnum.STAFF ? u.permissions : undefined,
+  permissions:
+    u.role === RoleEnum.STAFF
+      ? resolveEffectivePermissions(u.permissions)
+      : undefined,
   preferences: u.preferences ?? { language: "ar", theme: "system" },
   mfaEnabled: !!u.mfaEnabled,
   lastLoginAt: u.lastLoginAt,
@@ -433,12 +437,27 @@ export const me = async (user) => {
       resolveTenantBranding(user.ownerId),
     ]);
     if (sub) {
+      const f = sub.planSnapshot?.features ?? {};
+      const currentPeriodKey = new Date().toISOString().slice(0, 7);
+      const samePeriod = sub.quotaPeriodKey === currentPeriodKey;
       subscription = {
         status: sub.effectiveStatus,
         planName: sub.planSnapshot?.name,
         expiresAt: sub.expiresAt,
         graceEndsAt: sub.graceEndsAt,
-        features: sub.planSnapshot?.features,
+        features: {
+          ocr: f.ocr ?? true,
+          whatsapp: f.whatsapp ?? true,
+          multiBranchAnalytics: f.multiBranchAnalytics ?? true,
+          aiPrescriptionScanner: f.aiPrescriptionScanner === true,
+          medicineProfitabilityAnalytics:
+            f.medicineProfitabilityAnalytics === true,
+        },
+        monthlyPrescriptionAiQuota:
+          sub.planSnapshot?.monthlyPrescriptionAiQuota ?? 150,
+        prescriptionAiUsedThisMonth: samePeriod
+          ? (sub.prescriptionAiUsedThisMonth ?? 0)
+          : 0,
       };
     }
     pharmacyProfile = branding;

@@ -5,6 +5,7 @@ import { BadRequestException } from "../../common/exceptions/index.js";
 import { BUSINESS_TIMEZONE } from "../../config.js";
 import { PharmacyStockModel, StockBatchModel } from "../../DB/models/index.js";
 import { computeStockStatus } from "./costing.calc.js";
+import { classifyDiscountRank } from "./medicineRank.calc.js";
 
 export const startOfTodayUtc = (timezone = BUSINESS_TIMEZONE) =>
   DateTime.now().setZone(timezone).startOf("day").toJSDate();
@@ -217,6 +218,24 @@ export const refreshStockSummary = async ({
         _id: null,
         totalQty: { $sum: "$remainingQuantity" },
         nearestExpiryDate: { $min: "$expiryDate" },
+        weightedDiscountNum: {
+          $sum: {
+            $cond: [
+              { $ne: [{ $ifNull: ["$purchaseDiscountPctBps", null] }, null] },
+              { $multiply: ["$remainingQuantity", "$purchaseDiscountPctBps"] },
+              0,
+            ],
+          },
+        },
+        rankedQty: {
+          $sum: {
+            $cond: [
+              { $ne: [{ $ifNull: ["$purchaseDiscountPctBps", null] }, null] },
+              "$remainingQuantity",
+              0,
+            ],
+          },
+        },
       },
     },
   ]).session(session ?? null);
@@ -236,6 +255,16 @@ export const refreshStockSummary = async ({
     stock.minStockThreshold,
   );
   if (availableQuantity === 0) stock.weightedAvgCostMinor = 0;
+
+  if (agg && agg.rankedQty > 0) {
+    const avgBps = Math.round(agg.weightedDiscountNum / agg.rankedQty);
+    stock.activeWeightedDiscountPctBps = avgBps;
+    stock.activeDiscountRank = classifyDiscountRank(avgBps);
+  } else {
+    stock.activeWeightedDiscountPctBps = null;
+    stock.activeDiscountRank = null;
+  }
+
   await stock.save({ session });
   return stock;
 };

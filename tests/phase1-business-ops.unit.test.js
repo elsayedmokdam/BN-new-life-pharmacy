@@ -27,7 +27,15 @@ test("Subscription reminders: computes remaining days in tenant timezone and fir
   assert.equal(resolveSubscriptionReminderInterval(5, [], exp5), 5);
   assert.equal(resolveSubscriptionReminderInterval(1, [], exp1), 1);
   assert.equal(resolveSubscriptionReminderInterval(15, [], exp15), null);
-  assert.equal(resolveSubscriptionReminderInterval(0, [], expired), null);
+  assert.equal(resolveSubscriptionReminderInterval(0, [], expired), 0);
+  assert.equal(
+    resolveSubscriptionReminderInterval(
+      0,
+      [{ intervalDays: 0, forExpiresAt: expired, sentAt: now }],
+      expired,
+    ),
+    null,
+  );
 
   // Deduplication: once 10-day interval is recorded for this expiresAt, never resend
   const sent = [{ intervalDays: 10, forExpiresAt: exp10, sentAt: now }];

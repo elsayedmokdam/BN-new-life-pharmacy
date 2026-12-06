@@ -1,5 +1,6 @@
 import { SESSION_IDLE_TIMEOUT_MINUTES } from "../config.js";
 import { RoleEnum, UserStatusEnum } from "../common/enum/index.js";
+import { resolveEffectivePermissions } from "../common/permissions.catalog.js";
 import {
   ForbiddenException,
   UnauthorizedException,
@@ -81,6 +82,10 @@ export const authenticationMiddleware = () => async (req, res, next) => {
 
   req.user = {
     ...user,
+    permissions:
+      user.role === RoleEnum.STAFF
+        ? resolveEffectivePermissions(user.permissions)
+        : user.permissions,
     ownerId: tenantOwnerId,
     assignedBranchIds,
   };

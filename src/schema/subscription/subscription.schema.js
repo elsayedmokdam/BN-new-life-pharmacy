@@ -10,6 +10,8 @@ const featuresObj = z
     ocr: z.boolean().optional(),
     whatsapp: z.boolean().optional(),
     multiBranchAnalytics: z.boolean().optional(),
+    aiPrescriptionScanner: z.boolean().optional(),
+    medicineProfitabilityAnalytics: z.boolean().optional(),
   })
   .optional();
 
@@ -25,6 +27,9 @@ export const createPlanSchema = (lang) =>
       maxBranches: f.positiveInt(lang, { max: 500, name: "Max branches" }),
       maxStaff: f.positiveInt(lang, { max: 5000, name: "Max staff" }),
       monthlyOcrQuota: f.nonNegInt(lang, { max: 100000, name: "OCR quota" }).optional(),
+      monthlyPrescriptionAiQuota: f
+        .nonNegInt(lang, { max: 100000, name: "Prescription AI quota" })
+        .optional(),
       monthlyWhatsappQuota: f
         .nonNegInt(lang, { max: 100000, name: "WhatsApp quota" })
         .optional(),
@@ -44,9 +49,20 @@ export const updatePlanSchema = (lang) =>
       maxBranches: f.positiveInt(lang, { max: 500, name: "Max branches" }).optional(),
       maxStaff: f.positiveInt(lang, { max: 5000, name: "Max staff" }).optional(),
       monthlyOcrQuota: f.nonNegInt(lang, { max: 100000 }).optional(),
+      monthlyPrescriptionAiQuota: f.nonNegInt(lang, { max: 100000 }).optional(),
       monthlyWhatsappQuota: f.nonNegInt(lang, { max: 100000 }).optional(),
       features: featuresObj,
       status: z.enum(Object.values(SubscriptionPlanStatusEnum)).optional(),
+    }),
+    headers: f.header(),
+  });
+
+export const syncPlanFeaturesSchema = (lang) =>
+  z.object({
+    params: z.strictObject({ id: f.mongoId(lang) }),
+    body: z.strictObject({
+      confirm: z.literal(true),
+      reason: f.optionalText(500),
     }),
     headers: f.header(),
   });

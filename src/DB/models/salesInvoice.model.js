@@ -247,6 +247,11 @@ const salesInvoiceSchema = new mongoose.Schema(
       validate: Number.isInteger,
     },
     notes: { type: String, trim: true, maxlength: 1000 },
+    prescriptionScanId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "prescription_scans",
+      default: null,
+    },
     idempotencyKey: { type: String },
     cashierId: {
       type: mongoose.Schema.Types.ObjectId,

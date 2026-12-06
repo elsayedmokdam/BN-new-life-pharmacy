@@ -11,11 +11,14 @@ const planSnapshotSchema = new mongoose.Schema(
     maxBranches: Number,
     maxStaff: Number,
     monthlyOcrQuota: Number,
+    monthlyPrescriptionAiQuota: { type: Number, default: 150 },
     monthlyWhatsappQuota: Number,
     features: {
       ocr: { type: Boolean, default: true },
       whatsapp: { type: Boolean, default: true },
       multiBranchAnalytics: { type: Boolean, default: true },
+      aiPrescriptionScanner: { type: Boolean, default: false },
+      medicineProfitabilityAnalytics: { type: Boolean, default: false },
     },
   },
   { _id: false },
@@ -60,6 +63,7 @@ const subscriptionSchema = new mongoose.Schema(
       default: [],
     },
     ocrUsedThisMonth: { type: Number, default: 0, min: 0 },
+    prescriptionAiUsedThisMonth: { type: Number, default: 0, min: 0 },
     whatsappUsedThisMonth: { type: Number, default: 0, min: 0 },
     quotaPeriodKey: { type: String }, // YYYY-MM
     createdBy: { type: mongoose.Schema.Types.ObjectId, ref: "users" },

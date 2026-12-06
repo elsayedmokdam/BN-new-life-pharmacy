@@ -38,6 +38,7 @@ import {
   previewFefoBatches,
   startOfTodayUtc,
 } from "../accounting/fefo.service.js";
+import { classifyDiscountRank } from "../accounting/medicineRank.calc.js";
 import { getTenantSettings } from "../settings/settings.service.js";
 import { parseScannedBarcode } from "./barcode.parser.js";
 import { buildBarcodeMatchClause } from "./barcodeSearch.service.js";
@@ -109,7 +110,7 @@ const serializeBarcodeRecord = (b) => ({
 
 const serializeMedicine = (
   med,
-  { role, tenantSetting, barcodes = [], barcodeRecords = [] } = {},
+  { role, tenantSetting, barcodes = [], barcodeRecords = [], rankInfo = null } = {},
 ) => {
   const sellingPriceMinor =
     tenantSetting?.sellingPriceMinor ?? med.defaultSellingPriceMinor ?? 0;
@@ -170,9 +171,13 @@ const serializeMedicine = (
     updatedAt: med.updatedAt,
   };
 
-  // Staff NEVER see purchase prices (BR-06 / Section 7.4)
+  // Staff NEVER see purchase prices or medicine discount rank (BR-06 / Section 7.4)
   if (role !== RoleEnum.STAFF) {
     base.defaultPurchasePriceMinor = purchasePriceMinor;
+  }
+  if (role === RoleEnum.OWNER) {
+    base.discountRank = rankInfo?.rank ?? null;
+    base.effectiveDiscountPctBps = rankInfo?.discountPctBps ?? null;
   }
   return base;
 };
@@ -180,23 +185,71 @@ const serializeMedicine = (
 const enrichMedicines = async (meds, user) => {
   if (!meds.length) return [];
   const ids = meds.map((m) => m._id);
-  const [barcodes, tenantSettings] = await Promise.all([
-    MedicineBarcodeModel.find({
-      medicineId: { $in: ids },
-      ...ACTIVE_BARCODE_FILTER,
-      ...(user.ownerId
-        ? { $or: [{ ownerId: null }, { ownerId: user.ownerId }] }
-        : { ownerId: null }),
-    })
-      .sort({ createdAt: 1 })
-      .lean(),
-    user.ownerId
-      ? TenantMedicineSettingModel.find({
-          ownerId: user.ownerId,
-          medicineId: { $in: ids },
-        }).lean()
-      : [],
-  ]);
+  const isOwner = user.role === RoleEnum.OWNER && Boolean(user.ownerId);
+
+  const [barcodes, tenantSettings, activeStockRanks, fallbackBatchRanks] =
+    await Promise.all([
+      MedicineBarcodeModel.find({
+        medicineId: { $in: ids },
+        ...ACTIVE_BARCODE_FILTER,
+        ...(user.ownerId
+          ? { $or: [{ ownerId: null }, { ownerId: user.ownerId }] }
+          : { ownerId: null }),
+      })
+        .sort({ createdAt: 1 })
+        .lean(),
+      user.ownerId
+        ? TenantMedicineSettingModel.find({
+            ownerId: user.ownerId,
+            medicineId: { $in: ids },
+          }).lean()
+        : [],
+      isOwner
+        ? PharmacyStockModel.aggregate([
+            {
+              $match: {
+                ownerId: toObjectId(user.ownerId),
+                medicineId: { $in: ids },
+                availableQuantity: { $gt: 0 },
+                activeWeightedDiscountPctBps: { $ne: null },
+              },
+            },
+            {
+              $group: {
+                _id: "$medicineId",
+                weightedNum: {
+                  $sum: {
+                    $multiply: [
+                      "$availableQuantity",
+                      "$activeWeightedDiscountPctBps",
+                    ],
+                  },
+                },
+                totalQty: { $sum: "$availableQuantity" },
+              },
+            },
+          ])
+        : [],
+      isOwner
+        ? StockBatchModel.aggregate([
+            {
+              $match: {
+                ownerId: toObjectId(user.ownerId),
+                medicineId: { $in: ids },
+                purchaseDiscountPctBps: { $ne: null },
+              },
+            },
+            { $sort: { createdAt: -1 } },
+            {
+              $group: {
+                _id: "$medicineId",
+                discountPctBps: { $first: "$purchaseDiscountPctBps" },
+                rank: { $first: "$purchaseDiscountRank" },
+              },
+            },
+          ])
+        : [],
+    ]);
 
   const bStrMap = new Map();
   const bRecMap = new Map();
@@ -212,12 +265,30 @@ const enrichMedicines = async (meds, user) => {
   }
   const tsMap = new Map(tenantSettings.map((t) => [String(t.medicineId), t]));
 
+  const rankMap = new Map();
+  for (const fb of fallbackBatchRanks) {
+    rankMap.set(String(fb._id), {
+      discountPctBps: fb.discountPctBps,
+      rank: fb.rank ?? classifyDiscountRank(fb.discountPctBps),
+    });
+  }
+  for (const row of activeStockRanks) {
+    if (row.totalQty > 0) {
+      const avgBps = Math.round(row.weightedNum / row.totalQty);
+      rankMap.set(String(row._id), {
+        discountPctBps: avgBps,
+        rank: classifyDiscountRank(avgBps),
+      });
+    }
+  }
+
   return meds.map((m) =>
     serializeMedicine(m, {
       role: user.role,
       tenantSetting: tsMap.get(String(m._id)),
       barcodes: bStrMap.get(String(m._id)) ?? [],
       barcodeRecords: bRecMap.get(String(m._id)) ?? [],
+      rankInfo: isOwner ? (rankMap.get(String(m._id)) ?? null) : null,
     }),
   );
 };

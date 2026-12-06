@@ -15,7 +15,20 @@ export const globalErrorHandler = (err, req, res, next) => {
 
   // Never leak internals for unexpected (5xx) errors
   if (status >= 500) {
-    console.error(err);
+    console.error(
+      JSON.stringify({
+        level: "error",
+        event: "unhandled_http_error",
+        requestId: req.requestId || null,
+        method: req.method,
+        path: req.originalUrl?.split("?")[0],
+        status,
+        errorName: err.name || "Error",
+        errorMessage: err.message,
+        role: req.user?.role || null,
+        timestamp: new Date().toISOString(),
+      }),
+    );
     if (
       NODE_ENV === "production" &&
       err.cause?.code !== "OCR_PROVIDER_UNAVAILABLE"
@@ -27,6 +40,7 @@ export const globalErrorHandler = (err, req, res, next) => {
   return res.status(status).json({
     message,
     status,
+    requestId: req.requestId || undefined,
     issues:
       err.cause?.issues && Object.keys(err.cause.issues).length
         ? err.cause.issues

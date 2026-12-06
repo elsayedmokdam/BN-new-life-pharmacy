@@ -42,11 +42,16 @@ const buildSnapshot = (plan) => ({
   maxBranches: plan.maxBranches,
   maxStaff: plan.maxStaff,
   monthlyOcrQuota: plan.monthlyOcrQuota,
+  monthlyPrescriptionAiQuota: plan.monthlyPrescriptionAiQuota ?? 150,
   monthlyWhatsappQuota: plan.monthlyWhatsappQuota,
   features: {
     ocr: plan.features?.ocr ?? true,
     whatsapp: plan.features?.whatsapp ?? true,
     multiBranchAnalytics: plan.features?.multiBranchAnalytics ?? true,
+    aiPrescriptionScanner: Boolean(plan.features?.aiPrescriptionScanner),
+    medicineProfitabilityAnalytics: Boolean(
+      plan.features?.medicineProfitabilityAnalytics,
+    ),
   },
 });
 
@@ -105,6 +110,77 @@ export const updatePlan = async (id, patch, actor, ip) => {
   return plan.toObject();
 };
 
+/**
+ * Explicit Super Admin action to propagate a plan's current feature entitlements
+ * and prescription AI quota to existing non-suspended, active/grace subscribers on
+ * this plan. Preserves snapshot immutability by default (only runs when explicitly
+ * triggered and confirmed) and NEVER modifies employee permissions (`UserModel.permissions`).
+ */
+export const syncPlanFeaturesToSubscribers = async (
+  planId,
+  { reason } = {},
+  actor,
+  ip,
+) => {
+  const plan = await SubscriptionPlanModel.findById(planId).lean();
+  if (!plan) throw NotFoundException({ message: "Subscription plan not found" });
+
+  const now = new Date();
+  const syncedFeatures = {
+    ocr: plan.features?.ocr ?? true,
+    whatsapp: plan.features?.whatsapp ?? true,
+    multiBranchAnalytics: plan.features?.multiBranchAnalytics ?? true,
+    aiPrescriptionScanner: Boolean(plan.features?.aiPrescriptionScanner),
+    medicineProfitabilityAnalytics: Boolean(
+      plan.features?.medicineProfitabilityAnalytics,
+    ),
+  };
+  const monthlyPrescriptionAiQuota = plan.monthlyPrescriptionAiQuota ?? 150;
+
+  const filter = {
+    planId: plan._id,
+    status: SubscriptionStatusEnum.ACTIVE,
+    $or: [{ expiresAt: { $gte: now } }, { graceEndsAt: { $gte: now } }],
+  };
+
+  const updateRes = await SubscriptionModel.updateMany(filter, {
+    $set: {
+      "planSnapshot.features": syncedFeatures,
+      "planSnapshot.monthlyPrescriptionAiQuota": monthlyPrescriptionAiQuota,
+    },
+  });
+
+  const affectedSubscriptionsCount =
+    updateRes?.modifiedCount ?? updateRes?.matchedCount ?? 0;
+
+  await logActivity({
+    userId: actor._id,
+    action: ActivityActionEnum.SUBSCRIPTION_PLAN_SYNCED,
+    entityType: "subscription_plan",
+    entityId: plan._id,
+    newValues: {
+      planCode: plan.code,
+      planName: plan.name,
+      syncedFeatures,
+      monthlyPrescriptionAiQuota,
+      matchedCount: updateRes?.matchedCount ?? 0,
+      affectedSubscriptionsCount,
+    },
+    reason,
+    ip,
+  });
+
+  return {
+    planId: plan._id,
+    planCode: plan.code,
+    planName: plan.name,
+    syncedFeatures,
+    monthlyPrescriptionAiQuota,
+    matchedCount: updateRes?.matchedCount ?? 0,
+    affectedSubscriptionsCount,
+  };
+};
+
 export const assignSubscriptionWithCash = async (
   { ownerId, planId, startsAt, amountMinor, collectedAt, referenceNote },
   voucherFile,
@@ -112,13 +188,17 @@ export const assignSubscriptionWithCash = async (
   ip,
   { session: externalSession } = {},
 ) => {
-  const owner = await UserModel.findOne({
+  const ownerQuery = UserModel.findOne({
     _id: ownerId,
     role: RoleEnum.OWNER,
-  }).lean();
+  });
+  if (externalSession) ownerQuery.session(externalSession);
+  const owner = await ownerQuery.lean();
   if (!owner) throw NotFoundException({ message: "Pharmacist owner not found" });
 
-  const plan = await SubscriptionPlanModel.findById(planId).lean();
+  const planQuery = SubscriptionPlanModel.findById(planId);
+  if (externalSession) planQuery.session(externalSession);
+  const plan = await planQuery.lean();
   if (!plan || plan.status !== "active") {
     throw BadRequestException({ message: "Subscription plan is not active" });
   }
@@ -131,7 +211,10 @@ export const assignSubscriptionWithCash = async (
   const graceEndsAt = new Date(expiresAt.getTime() + graceDays * 86_400_000);
   const collectDate = collectedAt ? combineDateTime(collectedAt) : new Date();
 
-  const receiptSeq = await nextSequence("subscription_cash_receipt");
+  const receiptSeq = await nextSequence(
+    "subscription_cash_receipt",
+    externalSession,
+  );
   const receiptNumber = `SUB-RCP-${String(receiptSeq).padStart(6, "0")}`;
 
   const execute = async (session) => {
@@ -403,6 +486,9 @@ export const getMySubscription = async (ownerId) => {
       .lean(),
   ]);
 
+  const currentPeriodKey = new Date().toISOString().slice(0, 7);
+  const samePeriod = sub?.quotaPeriodKey === currentPeriodKey;
+
   return {
     subscription: sub
       ? { ...sub, effectiveStatus: resolveEffectiveStatus(sub) }
@@ -412,9 +498,16 @@ export const getMySubscription = async (ownerId) => {
       maxBranches: sub?.planSnapshot?.maxBranches ?? 0,
       staffUsed,
       maxStaff: sub?.planSnapshot?.maxStaff ?? 0,
-      ocrUsedThisMonth: sub?.ocrUsedThisMonth ?? 0,
+      ocrUsedThisMonth: samePeriod ? (sub?.ocrUsedThisMonth ?? 0) : 0,
       monthlyOcrQuota: sub?.planSnapshot?.monthlyOcrQuota ?? 0,
-      whatsappUsedThisMonth: sub?.whatsappUsedThisMonth ?? 0,
+      prescriptionAiUsedThisMonth: samePeriod
+        ? (sub?.prescriptionAiUsedThisMonth ?? 0)
+        : 0,
+      monthlyPrescriptionAiQuota:
+        sub?.planSnapshot?.monthlyPrescriptionAiQuota ?? 150,
+      whatsappUsedThisMonth: samePeriod
+        ? (sub?.whatsappUsedThisMonth ?? 0)
+        : 0,
       monthlyWhatsappQuota: sub?.planSnapshot?.monthlyWhatsappQuota ?? 0,
     },
     cashCollections: collections,

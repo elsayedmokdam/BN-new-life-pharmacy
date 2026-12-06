@@ -1,13 +1,16 @@
 import cors from "cors";
 import express from "express";
 import helmet from "helmet";
+import mongoose from "mongoose";
 import morgan from "morgan";
 import { CORS_ORIGINS, NODE_ENV } from "./config.js";
 import { generateRateLimiter, successResponse } from "./common/utils/index.js";
 import { NotFoundException } from "./common/exceptions/index.js";
 import { globalErrorHandler } from "./middleware/index.js";
+import { requestIdMiddleware } from "./middleware/requestId.middleware.js";
 import {
   activityLogController,
+  announcementController,
   authenticationController,
   barcodeController,
   branchController,
@@ -17,14 +20,17 @@ import {
   dashboardController,
   deliveryPersonController,
   expenseController,
+  feedbackController,
   fileController,
   inventoryController,
   medicineController,
   notificationController,
   ocrController,
+  onboardingController,
   ownerController,
   payrollController,
   posController,
+  prescriptionController,
   purchaseController,
   reportController,
   saleController,
@@ -33,7 +39,9 @@ import {
   staffController,
   subscriptionController,
   supplierController,
+  supportController,
   transactionController,
+  upgradeRequestController,
   whatsappController,
 } from "./modules/index.js";
 
@@ -41,6 +49,7 @@ export const createApp = () => {
   const app = express();
   app.set("trust proxy", 1);
   app.disable("x-powered-by");
+  app.use(requestIdMiddleware);
   app.use(helmet());
   app.use(cors({ origin: CORS_ORIGINS, credentials: true }));
   if (NODE_ENV !== "test") {
@@ -66,9 +75,37 @@ export const createApp = () => {
     }),
   );
 
+  app.get("/health/ready", async (req, res) => {
+    const dbReady = mongoose.connection.readyState === 1;
+    let pingOk = false;
+    if (dbReady && mongoose.connection.db) {
+      try {
+        await mongoose.connection.db.admin().ping();
+        pingOk = true;
+      } catch {
+        pingOk = false;
+      }
+    }
+    const ok = dbReady && pingOk;
+    return res.status(ok ? 200 : 503).json({
+      message: ok ? "ready" : "degraded",
+      data: {
+        ok,
+        database: ok ? "connected" : "degraded",
+        uptimeSeconds: Math.round(process.uptime()),
+        requestId: req.requestId,
+        timestamp: new Date().toISOString(),
+      },
+    });
+  });
+
   app.use("/auth", authenticationController);
   app.use("/owners", ownerController);
   app.use("/subscriptions", subscriptionController);
+  app.use("/upgrade-requests", upgradeRequestController);
+  app.use("/support", supportController);
+  app.use("/announcements", announcementController);
+  app.use("/feedback", feedbackController);
   app.use("/branches", branchController);
   app.use("/staff", staffController);
   app.use("/medicines", medicineController);
@@ -78,6 +115,7 @@ export const createApp = () => {
   app.use("/customers", customerController);
   app.use("/purchases", purchaseController);
   app.use("/ocr", ocrController);
+  app.use("/prescriptions", prescriptionController);
   app.use("/inventory", inventoryController);
   app.use("/sales", saleController);
   app.use("/delivery-personnel", deliveryPersonController);
@@ -92,6 +130,7 @@ export const createApp = () => {
   app.use("/whatsapp", whatsappController);
   app.use("/activity-logs", activityLogController);
   app.use("/settings", settingsController);
+  app.use("/onboarding", onboardingController);
   app.use("/files", fileController);
   app.use("/transactions", transactionController);
 

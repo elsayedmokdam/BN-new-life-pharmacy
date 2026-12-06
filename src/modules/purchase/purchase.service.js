@@ -48,6 +48,7 @@ import {
   computeWeightedAverageCost,
   validateScannerItemPricing,
 } from "../accounting/costing.calc.js";
+import { computePurchaseItemDiscountRank } from "../accounting/medicineRank.calc.js";
 import { refreshStockSummary } from "../accounting/fefo.service.js";
 import { scheduleForecastRecalculation } from "../inventory/forecasting.service.js";
 import { getTenantSettings } from "../settings/settings.service.js";
@@ -106,6 +107,19 @@ const validateAndComputeItems = async (items, ownerId) => {
       };
     }
     const calc = computePurchaseLine({ ...normalizedItem, stripsPerPack });
+    const validatedSellingForRank =
+      normalizedItem.sellingPriceMinor && normalizedItem.sellingPriceMinor > 0
+        ? normalizedItem.sellingPriceMinor
+        : med?.defaultSellingPriceMinor && med.defaultSellingPriceMinor > 0
+          ? med.defaultSellingPriceMinor
+          : null;
+    const rankInfo = computePurchaseItemDiscountRank({
+      sellingPriceMinor: validatedSellingForRank,
+      lineNetTotalMinor: calc.lineNetTotalMinor,
+      quantity: normalizedItem.quantity,
+      bonusQuantity: normalizedItem.bonusQuantity ?? 0,
+      unitPurchasePriceMinor: normalizedItem.unitPurchasePriceMinor,
+    });
     subtotalMinor += calc.lineGrossTotalMinor;
     discountMinor += calc.lineDiscountMinor;
     totalMinor += calc.lineNetTotalMinor;
@@ -113,6 +127,8 @@ const validateAndComputeItems = async (items, ownerId) => {
       ...normalizedItem,
       expiryDateObj: combineDateTime(normalizedItem.expiryDate),
       ...calc,
+      effectiveDiscountPctBps: rankInfo.discountPctBps,
+      purchaseDiscountRank: rankInfo.rank,
     };
   });
 
@@ -181,7 +197,19 @@ export const getPurchase = async (id, user) => {
     )
     .lean();
 
-  return { ...invoice, items };
+  // Owner-only visibility for medicine discount rank & supplier margin metadata
+  const serializedItems =
+    user.role === RoleEnum.OWNER
+      ? items
+      : items.map(
+          ({
+            effectiveDiscountPctBps: _bps,
+            purchaseDiscountRank: _rank,
+            ...rest
+          }) => rest,
+        );
+
+  return { ...invoice, items: serializedItems };
 };
 
 /** Creates a purchase invoice in DRAFT or PENDING_REVIEW. NEVER touches inventory (BR-08). */
@@ -273,6 +301,8 @@ export const createPurchase = async (input, user, ip) => {
           ? { pharmacistDiscountPctBps: item.pharmacistDiscountPctBps }
           : {}),
         ...(item.pricingSource ? { pricingSource: item.pricingSource } : {}),
+        effectiveDiscountPctBps: item.effectiveDiscountPctBps ?? null,
+        purchaseDiscountRank: item.purchaseDiscountRank ?? null,
         batchNumber: item.batchNumber,
         expiryDate: item.expiryDateObj,
       })),
@@ -481,31 +511,6 @@ export const approvePurchase = async (id, user, ip) => {
       const totalIncomingQty =
         item.receivedBaseUnits ?? originalBaseUnits + bonusBaseUnits;
 
-      const [batch] = await StockBatchModel.create(
-        [
-          {
-            ownerId: user.ownerId,
-            branchId: claimed.branchId,
-            medicineId: item.medicineId,
-            supplierId: claimed.supplierId,
-            purchaseInvoiceId: claimed._id,
-            batchNumber: item.batchNumber,
-            unitPurchasePriceMinor: item.unitPurchasePriceMinor,
-            effectiveUnitCostMinor: item.effectiveUnitCostMinor,
-            originalQuantity: originalBaseUnits,
-            bonusQuantity: bonusBaseUnits,
-            remainingQuantity: totalIncomingQty,
-            expiryDate: item.expiryDate,
-            status: BatchStatusEnum.ACTIVE,
-            createdBy: user._id,
-          },
-        ],
-        { session },
-      );
-
-      item.createdBatchId = batch._id;
-      await item.save({ session });
-
       let stock = await PharmacyStockModel.findOne({
         ownerId: user.ownerId,
         branchId: claimed.branchId,
@@ -523,6 +528,51 @@ export const approvePurchase = async (id, user, ip) => {
         .session(session)
         .lean();
 
+      const sellingPrice =
+        item.sellingPriceMinor ??
+        stock?.sellingPriceMinor ??
+        tenantMed?.sellingPriceMinor ??
+        med?.defaultSellingPriceMinor ??
+        0;
+
+      const rankInfo = computePurchaseItemDiscountRank({
+        sellingPriceMinor: sellingPrice > 0 ? sellingPrice : null,
+        lineNetTotalMinor: item.lineNetTotalMinor,
+        quantity: item.quantity,
+        bonusQuantity: item.bonusQuantity ?? 0,
+        unitPurchasePriceMinor: item.unitPurchasePriceMinor,
+      });
+
+      const [batch] = await StockBatchModel.create(
+        [
+          {
+            ownerId: user.ownerId,
+            branchId: claimed.branchId,
+            medicineId: item.medicineId,
+            supplierId: claimed.supplierId,
+            purchaseInvoiceId: claimed._id,
+            batchNumber: item.batchNumber,
+            unitPurchasePriceMinor: item.unitPurchasePriceMinor,
+            effectiveUnitCostMinor: item.effectiveUnitCostMinor,
+            sellingPriceSnapshotMinor: sellingPrice > 0 ? sellingPrice : null,
+            purchaseDiscountPctBps: rankInfo.discountPctBps,
+            purchaseDiscountRank: rankInfo.rank,
+            originalQuantity: originalBaseUnits,
+            bonusQuantity: bonusBaseUnits,
+            remainingQuantity: totalIncomingQty,
+            expiryDate: item.expiryDate,
+            status: BatchStatusEnum.ACTIVE,
+            createdBy: user._id,
+          },
+        ],
+        { session },
+      );
+
+      item.createdBatchId = batch._id;
+      item.effectiveDiscountPctBps = rankInfo.discountPctBps;
+      item.purchaseDiscountRank = rankInfo.rank;
+      await item.save({ session });
+
       const balanceBefore = stock?.availableQuantity ?? 0;
       const newWac = computeWeightedAverageCost({
         existingQty: balanceBefore,
@@ -530,12 +580,6 @@ export const approvePurchase = async (id, user, ip) => {
         incomingQty: totalIncomingQty,
         incomingTotalCostMinor: item.lineNetTotalMinor,
       });
-      const sellingPrice =
-        item.sellingPriceMinor ??
-        stock?.sellingPriceMinor ??
-        tenantMed?.sellingPriceMinor ??
-        med?.defaultSellingPriceMinor ??
-        0;
       const threshold =
         stock?.minStockThreshold ??
         tenantMed?.minStockThreshold ??

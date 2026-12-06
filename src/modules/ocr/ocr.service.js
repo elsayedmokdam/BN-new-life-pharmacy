@@ -197,6 +197,7 @@ const checkAndIncrementOcrQuota = async (ownerId) => {
   if (sub.quotaPeriodKey !== periodKey) {
     sub.quotaPeriodKey = periodKey;
     sub.ocrUsedThisMonth = 0;
+    sub.prescriptionAiUsedThisMonth = 0;
     sub.whatsappUsedThisMonth = 0;
   }
   const quota = sub.planSnapshot?.monthlyOcrQuota ?? 100;

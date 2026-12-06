@@ -178,6 +178,78 @@ const settingSchema = new mongoose.Schema(
     ocrGloballyEnabled: { type: Boolean, default: true },
     whatsappGloballyEnabled: { type: Boolean, default: true },
 
+    // Centralized Super Admin Public Platform Contact Settings (scope = "platform")
+    platformContact: {
+      type: new mongoose.Schema(
+        {
+          platformDisplayName: { type: String, trim: true, maxlength: 120, default: "New Life Pharmacy Platform" },
+          platformDisplayNameAr: { type: String, trim: true, maxlength: 120, default: "إدارة منصة نيو لايف للصيدليات" },
+          primaryPhone: { type: String, trim: true, maxlength: 30, default: null },
+          primaryPhoneNormalized: { type: String, trim: true, maxlength: 20, default: null },
+          primaryPhoneEnabled: { type: Boolean, default: true },
+          secondaryPhone: { type: String, trim: true, maxlength: 30, default: null },
+          secondaryPhoneNormalized: { type: String, trim: true, maxlength: 20, default: null },
+          secondaryPhoneEnabled: { type: Boolean, default: true },
+          whatsappNumber: { type: String, trim: true, maxlength: 30, default: null },
+          whatsappDigits: { type: String, trim: true, maxlength: 20, default: null },
+          whatsappEnabled: { type: Boolean, default: true },
+          whatsappDefaultMessage: {
+            type: String,
+            trim: true,
+            maxlength: 300,
+            default: "Hello, I need assistance with my New Life Pharmacy account.",
+          },
+          whatsappDefaultMessageAr: {
+            type: String,
+            trim: true,
+            maxlength: 300,
+            default: "مرحباً، أحتاج إلى مساعدة بخصوص حسابي في منصة نيو لايف للصيدليات.",
+          },
+          supportEmail: { type: String, trim: true, lowercase: true, maxlength: 120, default: null },
+          supportEmailEnabled: { type: Boolean, default: true },
+          salesContactName: { type: String, trim: true, maxlength: 100, default: null },
+          salesPhone: { type: String, trim: true, maxlength: 30, default: null },
+          salesEmail: { type: String, trim: true, lowercase: true, maxlength: 120, default: null },
+          salesWhatsapp: { type: String, trim: true, maxlength: 30, default: null },
+          salesWhatsappDigits: { type: String, trim: true, maxlength: 20, default: null },
+          salesContactEnabled: { type: Boolean, default: true },
+          technicalSupportName: { type: String, trim: true, maxlength: 100, default: null },
+          technicalSupportPhone: { type: String, trim: true, maxlength: 30, default: null },
+          technicalSupportEmail: { type: String, trim: true, lowercase: true, maxlength: 120, default: null },
+          technicalSupportWhatsapp: { type: String, trim: true, maxlength: 30, default: null },
+          technicalSupportWhatsappDigits: { type: String, trim: true, maxlength: 20, default: null },
+          technicalSupportEnabled: { type: Boolean, default: true },
+          workingHours: { type: String, trim: true, maxlength: 200, default: null },
+          workingHoursAr: { type: String, trim: true, maxlength: 200, default: null },
+          availabilityMessage: { type: String, trim: true, maxlength: 300, default: null },
+          availabilityMessageAr: { type: String, trim: true, maxlength: 300, default: null },
+          websiteUrl: { type: String, trim: true, maxlength: 200, default: null },
+          websiteUrlEnabled: { type: Boolean, default: true },
+          supportUrl: { type: String, trim: true, maxlength: 200, default: null },
+          supportUrlEnabled: { type: Boolean, default: true },
+          welcomeMessage: { type: String, trim: true, maxlength: 500, default: null },
+          welcomeMessageAr: { type: String, trim: true, maxlength: 500, default: null },
+          showOnSignInPage: { type: Boolean, default: true },
+        },
+        { _id: false },
+      ),
+      default: () => ({}),
+    },
+
+    // Owner Progressive Onboarding State (scope = "tenant")
+    onboarding: {
+      type: new mongoose.Schema(
+        {
+          welcomeSeenAt: { type: Date, default: null },
+          dismissedAt: { type: Date, default: null },
+          completedAt: { type: Date, default: null },
+          skippedSteps: { type: [String], default: [] },
+        },
+        { _id: false },
+      ),
+      default: () => ({}),
+    },
+
     updatedBy: { type: mongoose.Schema.Types.ObjectId, ref: "users" },
   },
   {

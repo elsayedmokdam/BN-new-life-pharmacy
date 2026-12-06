@@ -15,6 +15,7 @@
     "migrate:packaging": "node ./src/DB/seed/migrate-medicine-packaging.js",
     "migrate:dosage-and-customers": "node ./src/DB/seed/migrate-dosage-forms.js",
     "migrate:stock-forecasts": "node ./src/DB/seed/migrate-stock-forecasts.js",
+    "migrate:batch-ranks": "node ./src/DB/seed/backfill-batch-ranks.js",
     "test": "cross-env NODE_ENV=test node --test --test-concurrency=1 --test-timeout=120000 \"tests/*.test.js\""
   },
   "engines": {

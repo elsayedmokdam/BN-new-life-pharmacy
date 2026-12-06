@@ -1,5 +1,5 @@
 import mongoose from "mongoose";
-import { BatchStatusEnum } from "../../common/enum/index.js";
+import { BatchStatusEnum, MedicineRankEnum } from "../../common/enum/index.js";
 
 const stockBatchSchema = new mongoose.Schema(
   {
@@ -39,6 +39,23 @@ const stockBatchSchema = new mongoose.Schema(
       min: 0,
       validate: Number.isInteger,
     },
+    /** Immutable snapshot of validated pack selling price, effective supplier discount %, and rank at batch receipt. */
+    sellingPriceSnapshotMinor: {
+      type: Number,
+      default: null,
+      min: 0,
+      validate: (v) => v == null || Number.isInteger(v),
+    },
+    purchaseDiscountPctBps: {
+      type: Number,
+      default: null,
+      validate: (v) => v == null || Number.isInteger(v),
+    },
+    purchaseDiscountRank: {
+      type: String,
+      enum: [...Object.values(MedicineRankEnum), null],
+      default: null,
+    },
     originalQuantity: {
       type: Number,
       required: true,
@@ -77,6 +94,7 @@ const stockBatchSchema = new mongoose.Schema(
 // FEFO allocation index
 stockBatchSchema.index({ branchId: 1, medicineId: 1, expiryDate: 1 });
 stockBatchSchema.index({ ownerId: 1, expiryDate: 1, remainingQuantity: 1 });
+stockBatchSchema.index({ ownerId: 1, status: 1, remainingQuantity: 1, purchaseDiscountRank: 1 });
 stockBatchSchema.index({ purchaseInvoiceId: 1 });
 
 export const StockBatchModel =

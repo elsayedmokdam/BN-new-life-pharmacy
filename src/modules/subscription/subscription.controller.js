@@ -14,6 +14,7 @@ import {
   listSubscriptionsSchema,
   renewSubscriptionSchema,
   subscriptionStatusSchema,
+  syncPlanFeaturesSchema,
   updatePlanSchema,
 } from "../../schema/subscription/subscription.schema.js";
 import {
@@ -25,6 +26,7 @@ import {
   listSubscriptions,
   renewSubscription,
   setSubscriptionStatus,
+  syncPlanFeaturesToSubscribers,
   updatePlan,
 } from "./subscription.service.js";
 
@@ -60,6 +62,23 @@ router.patch(
       res,
       message: "Subscription plan updated",
       data: await updatePlan(
+        req.validated.params.id,
+        req.validated.body,
+        req.user,
+        req.ip,
+      ),
+    }),
+);
+
+router.post(
+  "/plans/:id/sync-subscribers",
+  authorization(RoleEnum.SUPER_ADMIN),
+  validation(syncPlanFeaturesSchema),
+  async (req, res) =>
+    successResponse({
+      res,
+      message: "Plan features synchronized to active subscribers",
+      data: await syncPlanFeaturesToSubscribers(
         req.validated.params.id,
         req.validated.body,
         req.user,

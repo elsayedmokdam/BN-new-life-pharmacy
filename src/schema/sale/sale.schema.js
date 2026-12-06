@@ -87,6 +87,7 @@ export const createSaleSchema = (lang) =>
       deliveryFeeMinor: f.minor(lang, { min: 0, name: "Delivery fee" }).default(0),
       deliveryNotes: f.optionalText(1000),
       notes: f.optionalText(1000),
+      prescriptionScanId: f.optionalId(lang),
       idempotencyKey: f.optionalText(64),
     }).superRefine((body, ctx) => {
       if (body.invoiceType !== SaleInvoiceTypeEnum.DELIVERY) return;

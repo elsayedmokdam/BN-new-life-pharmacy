@@ -598,6 +598,7 @@ const runGeminiVision = async ({ buffer, mimeType }) => {
 
   let response;
   let usedModel = GEMINI_MODEL;
+  const startedAt = Date.now();
 
   try {
     console.info(`[Gemini OCR] Starting extraction with ${GEMINI_MODEL}`);
@@ -610,6 +611,17 @@ const runGeminiVision = async ({ buffer, mimeType }) => {
       isRetryableError(primaryError);
 
     if (!canUseFallback) {
+      console.error(
+        JSON.stringify({
+          level: "error",
+          event: "ai_vision_failed",
+          operation: "purchase_ocr",
+          model: usedModel,
+          durationMs: Date.now() - startedAt,
+          errorName: primaryError?.name || "Error",
+          timestamp: new Date().toISOString(),
+        }),
+      );
       throw primaryError;
     }
 
@@ -625,7 +637,17 @@ const runGeminiVision = async ({ buffer, mimeType }) => {
 
   const parsed = parseGeminiResponse(response);
 
-  console.info(`[Gemini OCR] Extraction completed using ${usedModel}`);
+  console.info(
+    JSON.stringify({
+      level: "info",
+      event: "ai_vision_completed",
+      operation: "purchase_ocr",
+      model: usedModel,
+      durationMs: Date.now() - startedAt,
+      itemCount: Array.isArray(parsed?.items) ? parsed.items.length : 0,
+      timestamp: new Date().toISOString(),
+    }),
+  );
 
   return {
     provider: `gemini:${usedModel}`,

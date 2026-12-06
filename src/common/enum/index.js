@@ -238,6 +238,30 @@ export const ForecastDataQualityEnum = {
   NO_DEMAND: "no_demand",
 };
 
+export const MedicineRankEnum = {
+  DIAMOND: "diamond",
+  GOLD: "gold",
+  SILVER: "silver",
+  BRONZE: "bronze",
+};
+
+export const PrescriptionScanStatusEnum = {
+  PROCESSING: "processing",
+  READY_FOR_REVIEW: "ready_for_review",
+  REVIEWED: "reviewed",
+  CONFIRMED_TO_POS: "confirmed_to_pos",
+  INVOICED: "invoiced",
+  FAILED: "failed",
+  DISCARDED: "discarded",
+};
+
+export const PrescriptionItemStatusEnum = {
+  AVAILABLE: "available",
+  OUT_OF_STOCK: "out_of_stock",
+  NOT_FOUND: "not_found",
+  NEEDS_REVIEW: "needs_review",
+};
+
 export const BatchStatusEnum = {
   ACTIVE: "active",
   DEPLETED: "depleted",
@@ -438,6 +462,99 @@ export const FileCategoryEnum = {
   DELIVERY_RECEIPT: "delivery_receipt",
   SUPPLIER_PAYMENT_RECEIPT: "supplier_payment_receipt",
   PHARMACY_LOGO: "pharmacy_logo",
+  PRESCRIPTION: "prescription",
+  SUPPORT_ATTACHMENT: "support_attachment",
+};
+
+// Subscription Upgrade Requests
+export const UpgradeRequestStatusEnum = {
+  PENDING: "pending",
+  CONTACTED: "contacted",
+  NEGOTIATING: "negotiating",
+  APPROVED: "approved",
+  REJECTED: "rejected",
+  COMPLETED: "completed",
+  CANCELLED: "cancelled",
+};
+
+export const ACTIVE_UPGRADE_REQUEST_STATUSES = [
+  UpgradeRequestStatusEnum.PENDING,
+  UpgradeRequestStatusEnum.CONTACTED,
+  UpgradeRequestStatusEnum.NEGOTIATING,
+];
+
+export const PreferredContactMethodEnum = {
+  PHONE: "phone",
+  WHATSAPP: "whatsapp",
+  EMAIL: "email",
+};
+
+// Help Center & Support Tickets
+export const SupportTicketCategoryEnum = {
+  TECHNICAL: "technical",
+  BILLING_SUBSCRIPTION: "billing_subscription",
+  ONBOARDING: "onboarding",
+  INVENTORY_POS: "inventory_pos",
+  FEATURE_QUESTION: "feature_question",
+  OTHER: "other",
+};
+
+export const SupportTicketPriorityEnum = {
+  LOW: "low",
+  NORMAL: "normal",
+  HIGH: "high",
+  URGENT: "urgent",
+};
+
+export const SupportTicketStatusEnum = {
+  OPEN: "open",
+  IN_PROGRESS: "in_progress",
+  WAITING_FOR_OWNER: "waiting_for_owner",
+  RESOLVED: "resolved",
+  CLOSED: "closed",
+};
+
+// Platform Announcements
+export const AnnouncementTypeEnum = {
+  PLATFORM_UPDATE: "platform_update",
+  NEW_FEATURE: "new_feature",
+  MAINTENANCE: "maintenance",
+  IMPORTANT_NOTICE: "important_notice",
+  SECURITY_NOTICE: "security_notice",
+  PROMOTION: "promotion",
+};
+
+export const AnnouncementPriorityEnum = {
+  INFO: "info",
+  IMPORTANT: "important",
+  CRITICAL: "critical",
+};
+
+export const AnnouncementTargetScopeEnum = {
+  ALL: "all",
+  PLANS: "plans",
+  OWNERS: "owners",
+};
+
+export const AnnouncementStatusEnum = {
+  DRAFT: "draft",
+  PUBLISHED: "published",
+  ARCHIVED: "archived",
+};
+
+// Owner Feedback & Feature Requests
+export const FeedbackCategoryEnum = {
+  FEATURE_REQUEST: "feature_request",
+  IMPROVEMENT: "improvement",
+  GENERAL_FEEDBACK: "general_feedback",
+  BUG_REPORT: "bug_report",
+};
+
+export const FeedbackStatusEnum = {
+  UNDER_REVIEW: "under_review",
+  PLANNED: "planned",
+  IMPLEMENTED: "implemented",
+  REJECTED: "rejected",
 };
 
 // Notifications
@@ -450,12 +567,18 @@ export const NotificationTypeEnum = {
   SHIFT_LATE: "shift_late",
   CASH_DISCREPANCY: "cash_discrepancy",
   SUBSCRIPTION_EXPIRING: "subscription_expiring",
+  SUBSCRIPTION_EXPIRED: "subscription_expired",
   SUBSCRIPTION_UPDATED: "subscription_updated",
+  SUBSCRIPTION_UPGRADE_REQUEST: "subscription_upgrade_request",
   PURCHASE_PENDING_REVIEW: "purchase_pending_review",
   DELIVERY_PENDING_RECONCILIATION: "delivery_pending_reconciliation",
   DELIVERY_EXCEPTION: "delivery_exception",
   EMPLOYEE_ADJUSTMENT_PENDING: "employee_adjustment_pending",
   EMPLOYEE_ADJUSTMENT_DECIDED: "employee_adjustment_decided",
+  SUPPORT_TICKET_CREATED: "support_ticket_created",
+  SUPPORT_TICKET_UPDATED: "support_ticket_updated",
+  PLATFORM_ANNOUNCEMENT: "platform_announcement",
+  FEEDBACK_UPDATED: "feedback_updated",
   SYSTEM: "system",
 };
 
@@ -477,6 +600,7 @@ export const ActivityActionEnum = {
   OWNER_STATUS_CHANGED: "owner_status_changed",
   SUBSCRIPTION_PLAN_CREATED: "subscription_plan_created",
   SUBSCRIPTION_PLAN_UPDATED: "subscription_plan_updated",
+  SUBSCRIPTION_PLAN_SYNCED: "subscription_plan_synced",
   SUBSCRIPTION_CREATED: "subscription_created",
   SUBSCRIPTION_RENEWED: "subscription_renewed",
   SUBSCRIPTION_STATUS_CHANGED: "subscription_status_changed",
@@ -515,6 +639,11 @@ export const ActivityActionEnum = {
   PURCHASE_RETURN_REJECTED: "purchase_return_rejected",
   SUPPLIER_CREDIT_CREATED: "supplier_credit_created",
   OCR_JOB_CREATED: "ocr_job_created",
+  PRESCRIPTION_SCANNED: "prescription_scanned",
+  PRESCRIPTION_REVIEWED: "prescription_reviewed",
+  PRESCRIPTION_CONFIRMED: "prescription_confirmed",
+  PRESCRIPTION_IMAGE_ACCESSED: "prescription_image_accessed",
+  PRESCRIPTION_IMAGE_PURGED: "prescription_image_purged",
   STOCK_ADJUSTED: "stock_adjusted",
   STOCK_RESET: "stock_reset",
   TRANSFER_REQUESTED: "transfer_requested",
@@ -552,6 +681,19 @@ export const ActivityActionEnum = {
   EMPLOYEE_PAYROLL_PAID: "employee_payroll_paid",
   PHARMACY_PROFILE_UPDATED: "pharmacy_profile_updated",
   PHARMACY_LOGO_UPDATED: "pharmacy_logo_updated",
+  PLATFORM_CONTACT_UPDATED: "platform_contact_updated",
+  UPGRADE_REQUEST_CREATED: "upgrade_request_created",
+  UPGRADE_REQUEST_UPDATED: "upgrade_request_updated",
+  UPGRADE_REQUEST_CANCELLED: "upgrade_request_cancelled",
+  UPGRADE_REQUEST_FULFILLED: "upgrade_request_fulfilled",
+  SUPPORT_TICKET_CREATED: "support_ticket_created",
+  SUPPORT_TICKET_REPLIED: "support_ticket_replied",
+  SUPPORT_TICKET_STATUS_CHANGED: "support_ticket_status_changed",
+  ANNOUNCEMENT_CREATED: "announcement_created",
+  ANNOUNCEMENT_UPDATED: "announcement_updated",
+  ANNOUNCEMENT_ARCHIVED: "announcement_archived",
+  FEEDBACK_SUBMITTED: "feedback_submitted",
+  FEEDBACK_UPDATED: "feedback_updated",
   SETTINGS_UPDATED: "settings_updated",
 };
 

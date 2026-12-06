@@ -71,6 +71,7 @@ const salesReturnItemSchema = new mongoose.Schema(
 
 salesReturnItemSchema.index({ salesReturnId: 1 });
 salesReturnItemSchema.index({ salesInvoiceItemId: 1 });
+salesReturnItemSchema.index({ ownerId: 1, branchId: 1, medicineId: 1, createdAt: -1 });
 immutableModel(salesReturnItemSchema);
 
 export const SalesReturnItemModel =
