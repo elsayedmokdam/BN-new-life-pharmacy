@@ -1,6 +1,9 @@
 import { Router } from "express";
 import { ActivityActionEnum, RoleEnum } from "../../common/enum/index.js";
-import { BadRequestException } from "../../common/exceptions/index.js";
+import {
+  BadRequestException,
+  ForbiddenException,
+} from "../../common/exceptions/index.js";
 import { logActivity } from "../../common/services/activity.service.js";
 import { ALLOWED_LOGO_MIMES } from "../../common/utils/imageDimensions.util.js";
 import { generateRateLimiter, successResponse } from "../../common/utils/index.js";
@@ -17,6 +20,7 @@ import {
   updatePharmacyProfileSchema,
   updatePlatformContactSchema,
   updatePlatformSettingsSchema,
+  updateWorkspaceVisibilitySchema,
 } from "../../schema/settings/settings.schema.js";
 import { SettingModel } from "../../DB/models/index.js";
 import {
@@ -34,11 +38,19 @@ import {
 import {
   DEFAULT_FORECASTING_CONFIG,
 } from "../inventory/forecasting.calc.js";
-import { recalculateForecastsForOwner } from "../inventory/forecasting.service.js";
+import {
+  isInventoryForecastingEnabledForOwner,
+  recalculateForecastsForOwner,
+} from "../inventory/forecasting.service.js";
 import {
   getPlatformSettings,
   getTenantSettings,
 } from "./settings.service.js";
+import {
+  getOwnerWorkspaceVisibility,
+  resetOwnerWorkspaceVisibility,
+  updateOwnerWorkspaceVisibility,
+} from "./workspaceVisibility.service.js";
 
 const router = Router();
 
@@ -264,6 +276,19 @@ router.patch(
     const setPayload = { ...restBody, updatedBy: req.user._id };
 
     if (forecasting) {
+      const forecastingEntitled = await isInventoryForecastingEnabledForOwner(
+        req.user.ownerId,
+      );
+      if (!forecastingEntitled) {
+        throw ForbiddenException({
+          message:
+            "Feature 'inventoryForecasting' is not included in your current subscription plan",
+          issues: {
+            code: "FEATURE_NOT_IN_PLAN",
+            feature: "inventoryForecasting",
+          },
+        });
+      }
       const merged = {
         ...(before.forecasting || {}),
         ...forecasting,
@@ -318,6 +343,49 @@ router.patch(
       data: updated,
     });
   },
+);
+
+// Owner Workspace Customization (Hide & Restore Eligible Application Sections)
+router.get(
+  "/workspace-visibility",
+  authorization(RoleEnum.OWNER),
+  async (req, res) =>
+    successResponse({
+      res,
+      data: await getOwnerWorkspaceVisibility(req.user.ownerId),
+    }),
+);
+
+router.patch(
+  "/workspace-visibility",
+  authorization(RoleEnum.OWNER),
+  validation(updateWorkspaceVisibilitySchema),
+  async (req, res) =>
+    successResponse({
+      res,
+      message: "Workspace visibility preferences updated",
+      data: await updateOwnerWorkspaceVisibility(
+        req.user.ownerId,
+        req.validated.body,
+        req.user,
+        req.ip,
+      ),
+    }),
+);
+
+router.post(
+  "/workspace-visibility/reset",
+  authorization(RoleEnum.OWNER),
+  async (req, res) =>
+    successResponse({
+      res,
+      message: "Workspace visibility reset to defaults",
+      data: await resetOwnerWorkspaceVisibility(
+        req.user.ownerId,
+        req.user,
+        req.ip,
+      ),
+    }),
 );
 
 export default router;

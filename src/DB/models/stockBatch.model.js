@@ -26,6 +26,16 @@ const stockBatchSchema = new mongoose.Schema(
       type: mongoose.Schema.Types.ObjectId,
       ref: "purchase_invoices",
     },
+    sourceTransferId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "stock_transfers",
+      default: null,
+    },
+    sourceBatchId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "stock_batches",
+      default: null,
+    },
     batchNumber: { type: String, required: true, trim: true, maxlength: 80 },
     unitPurchasePriceMinor: {
       type: Number,

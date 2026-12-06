@@ -48,6 +48,7 @@ const buildSnapshot = (plan) => ({
     ocr: plan.features?.ocr ?? true,
     whatsapp: plan.features?.whatsapp ?? true,
     multiBranchAnalytics: plan.features?.multiBranchAnalytics ?? true,
+    inventoryForecasting: plan.features?.inventoryForecasting !== false,
     aiPrescriptionScanner: Boolean(plan.features?.aiPrescriptionScanner),
     medicineProfitabilityAnalytics: Boolean(
       plan.features?.medicineProfitabilityAnalytics,
@@ -130,6 +131,7 @@ export const syncPlanFeaturesToSubscribers = async (
     ocr: plan.features?.ocr ?? true,
     whatsapp: plan.features?.whatsapp ?? true,
     multiBranchAnalytics: plan.features?.multiBranchAnalytics ?? true,
+    inventoryForecasting: plan.features?.inventoryForecasting !== false,
     aiPrescriptionScanner: Boolean(plan.features?.aiPrescriptionScanner),
     medicineProfitabilityAnalytics: Boolean(
       plan.features?.medicineProfitabilityAnalytics,

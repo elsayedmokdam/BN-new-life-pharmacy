@@ -230,6 +230,17 @@ export const createReturnSchema = (lang) =>
     headers: f.header(),
   });
 
+export const posSmartSearchSchema = (lang) =>
+  z.object({
+    query: z.strictObject({
+      branchId: f.mongoId(lang),
+      q: z.string().trim().min(2).max(120),
+      limit: z.coerce.number().int().min(1).max(25).optional(),
+      includeSimilar: z.enum(["true", "false"]).optional(),
+    }),
+    headers: f.header(),
+  });
+
 export const listReturnsSchema = (lang) =>
   z.object({
     query: z.strictObject({

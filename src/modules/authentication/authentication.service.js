@@ -47,6 +47,7 @@ import {
 } from "../../DB/models/index.js";
 import { getLatestTenantSubscription } from "../../middleware/subscription.middleware.js";
 import { resolveTenantBranding } from "../settings/branding.service.js";
+import { getOwnerWorkspaceVisibility } from "../settings/workspaceVisibility.service.js";
 
 const INVALID_CREDENTIALS = "Invalid login credentials";
 const INVALID_OTP = "Invalid or expired verification code";
@@ -431,10 +432,14 @@ export const me = async (user) => {
 
   let subscription = null;
   let pharmacyProfile = null;
+  let workspaceVisibility = null;
   if (user.role === RoleEnum.OWNER || user.role === RoleEnum.STAFF) {
-    const [sub, branding] = await Promise.all([
+    const [sub, branding, ownerWs] = await Promise.all([
       getLatestTenantSubscription(user.ownerId),
       resolveTenantBranding(user.ownerId),
+      user.role === RoleEnum.OWNER
+        ? getOwnerWorkspaceVisibility(user.ownerId)
+        : Promise.resolve(null),
     ]);
     if (sub) {
       const f = sub.planSnapshot?.features ?? {};
@@ -449,6 +454,7 @@ export const me = async (user) => {
           ocr: f.ocr ?? true,
           whatsapp: f.whatsapp ?? true,
           multiBranchAnalytics: f.multiBranchAnalytics ?? true,
+          inventoryForecasting: f.inventoryForecasting !== false,
           aiPrescriptionScanner: f.aiPrescriptionScanner === true,
           medicineProfitabilityAnalytics:
             f.medicineProfitabilityAnalytics === true,
@@ -461,6 +467,9 @@ export const me = async (user) => {
       };
     }
     pharmacyProfile = branding;
+    if (ownerWs?.workspaceVisibility) {
+      workspaceVisibility = ownerWs.workspaceVisibility;
+    }
   }
 
   return {
@@ -477,6 +486,7 @@ export const me = async (user) => {
     })),
     subscription,
     pharmacyProfile,
+    ...(workspaceVisibility ? { workspaceVisibility } : {}),
   };
 };
 

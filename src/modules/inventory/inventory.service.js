@@ -46,6 +46,7 @@ import {
   startOfTodayUtc,
 } from "../accounting/fefo.service.js";
 import {
+  isInventoryForecastingEnabledForOwner,
   listForecasts,
   recalculateForecastsForOwner,
   scheduleForecastRecalculation,
@@ -57,6 +58,12 @@ import {
   serializeBatchRow,
   serializeStockRow,
 } from "./inventory.serializer.js";
+import {
+  buildRemovalReasonText,
+  mapRemovalReasonToAdjustmentType,
+  planBatchDeductions,
+  resolveRemovalBaseUnits,
+} from "./stockRemoval.helper.js";
 
 const NEGATIVE_TYPES = new Set([
   StockAdjustmentTypeEnum.NEGATIVE,
@@ -440,15 +447,22 @@ export const createStockAdjustment = async (input, user, ip) => {
     }).session(session);
 
     const balanceBefore = stock?.availableQuantity ?? 0;
-    const balanceAfter = balanceBefore + input.quantityDelta;
-    if (balanceAfter < 0) {
-      throw BadRequestException({
-        message: `Adjustment would result in negative stock (current: ${balanceBefore})`,
-      });
+    const isExpiredWriteOff =
+      input.adjustmentType === StockAdjustmentTypeEnum.EXPIRED ||
+      Boolean(input.batchId);
+
+    if (input.quantityDelta < 0 && !isExpiredWriteOff) {
+      if (balanceBefore + input.quantityDelta < 0) {
+        throw BadRequestException({
+          message: `Adjustment would result in negative stock (current: ${balanceBefore})`,
+        });
+      }
     }
 
     let targetBatch = null;
     let unitCostMinor = stock?.weightedAvgCostMinor ?? med.defaultPurchasePriceMinor ?? 0;
+    const affectedBatches = [];
+    let totalCostImpactMinor = 0;
 
     if (input.quantityDelta > 0) {
       unitCostMinor = input.unitCostMinor ?? unitCostMinor;
@@ -521,83 +535,103 @@ export const createStockAdjustment = async (input, user, ip) => {
           { session },
         );
       } else {
-        stock.availableQuantity = balanceAfter;
+        stock.availableQuantity = balanceBefore + input.quantityDelta;
         stock.weightedAvgCostMinor = newWac;
         await stock.save({ session });
       }
+      affectedBatches.push({
+        batchId: targetBatch._id,
+        batchNumber: targetBatch.batchNumber,
+        expiryDate: targetBatch.expiryDate,
+        quantity: input.quantityDelta,
+        unitCostMinor,
+        totalCostMinor: input.quantityDelta * unitCostMinor,
+      });
     } else {
-      // Negative delta
+      // Negative delta — atomic per-batch deduction supporting FEFO and expired-batch write-offs
       const removeQty = Math.abs(input.quantityDelta);
-      if (input.batchId) {
-        targetBatch = await StockBatchModel.findOneAndUpdate(
+      const todayStart = startOfTodayUtc(settings.timezone);
+      const candidateBatches = await StockBatchModel.find({
+        ownerId: user.ownerId,
+        branchId: input.branchId,
+        medicineId: med._id,
+        remainingQuantity: { $gt: 0 },
+        ...(input.batchId ? { _id: input.batchId } : {}),
+      })
+        .sort({ expiryDate: 1, createdAt: 1, _id: 1 })
+        .session(session)
+        .lean();
+
+      const { plan, canFulfill, totalPlanned } = planBatchDeductions({
+        batches: candidateBatches,
+        removeQty,
+        reasonCategory:
+          input.adjustmentType === StockAdjustmentTypeEnum.EXPIRED
+            ? "expired"
+            : "damaged",
+        todayStart,
+        explicitBatchId: input.batchId ?? null,
+      });
+
+      if (!canFulfill) {
+        throw BadRequestException({
+          message: input.batchId
+            ? `Target batch does not have enough remaining quantity (available: ${totalPlanned})`
+            : `Insufficient batch quantities to deduct (requested: ${removeQty}, available: ${totalPlanned})`,
+        });
+      }
+
+      for (const step of plan) {
+        const nextStatus =
+          step.remainingAfter === 0
+            ? input.adjustmentType === StockAdjustmentTypeEnum.EXPIRED ||
+              step.isExpiredBatch
+              ? BatchStatusEnum.EXPIRED
+              : BatchStatusEnum.DEPLETED
+            : undefined;
+        const updatedBatch = await StockBatchModel.findOneAndUpdate(
           {
-            _id: input.batchId,
+            _id: step.batchId,
             ownerId: user.ownerId,
             branchId: input.branchId,
             medicineId: med._id,
-            remainingQuantity: { $gte: removeQty },
+            remainingQuantity: { $gte: step.quantity },
           },
-          { $inc: { remainingQuantity: -removeQty } },
+          {
+            $inc: { remainingQuantity: -step.quantity },
+            ...(nextStatus ? { $set: { status: nextStatus } } : {}),
+          },
           { new: true, session },
         );
-        if (!targetBatch) {
+        if (!updatedBatch) {
           throw BadRequestException({
-            message: "Target batch does not have enough remaining quantity",
+            message: "Concurrent stock update detected. Please retry.",
           });
         }
-        if (targetBatch.remainingQuantity === 0) {
-          targetBatch.status =
-            input.adjustmentType === StockAdjustmentTypeEnum.EXPIRED
-              ? BatchStatusEnum.EXPIRED
-              : BatchStatusEnum.DEPLETED;
-          await targetBatch.save({ session });
-        }
-        unitCostMinor = targetBatch.effectiveUnitCostMinor;
-      } else {
-        // Deduct from earliest batches (including expired ones for expired/damaged write-offs)
-        let rem = removeQty;
-        const batches = await StockBatchModel.find({
-          ownerId: user.ownerId,
-          branchId: input.branchId,
-          medicineId: med._id,
-          remainingQuantity: { $gt: 0 },
-        })
-          .sort({ expiryDate: 1 })
-          .session(session);
-        for (const b of batches) {
-          if (rem <= 0) break;
-          const take = Math.min(b.remainingQuantity, rem);
-          b.remainingQuantity -= take;
-          if (b.remainingQuantity === 0) {
-            b.status =
-              input.adjustmentType === StockAdjustmentTypeEnum.EXPIRED
-                ? BatchStatusEnum.EXPIRED
-                : BatchStatusEnum.DEPLETED;
-          }
-          await b.save({ session });
-          targetBatch = targetBatch ?? b;
-          rem -= take;
-        }
-        if (rem > 0) {
-          throw BadRequestException({
-            message: "Insufficient batch quantities to deduct",
-          });
-        }
+        targetBatch = targetBatch ?? updatedBatch;
+        affectedBatches.push({
+          batchId: updatedBatch._id,
+          batchNumber: updatedBatch.batchNumber,
+          expiryDate: updatedBatch.expiryDate,
+          quantity: step.quantity,
+          unitCostMinor: step.unitCostMinor,
+          totalCostMinor: step.totalCostMinor,
+        });
+        totalCostImpactMinor += step.totalCostMinor;
       }
+
+      unitCostMinor =
+        removeQty > 0 ? Math.round(totalCostImpactMinor / removeQty) : unitCostMinor;
     }
 
-    await refreshStockSummary({
+    const updatedStock = await refreshStockSummary({
       session,
       ownerId: user.ownerId,
       branchId: toObjectId(input.branchId),
       medicineId: med._id,
       timezone: settings.timezone,
     });
-
-    const isLoss = input.quantityDelta < 0;
-    const totalCostImpactMinor = isLoss
-      ? Math.abs(input.quantityDelta) * unitCostMinor
-      : 0;
+    const balanceAfter = updatedStock?.availableQuantity ?? Math.max(0, balanceBefore + input.quantityDelta);
 
     const [adj] = await StockAdjustmentModel.create(
       [
@@ -609,38 +643,64 @@ export const createStockAdjustment = async (input, user, ip) => {
           adjustmentType: input.adjustmentType,
           quantityDelta: input.quantityDelta,
           unitCostMinor,
-          totalCostImpactMinor,
+          totalCostImpactMinor: input.quantityDelta < 0 ? totalCostImpactMinor : 0,
           reason: input.reason,
+          affectedBatches,
           performedBy: user._id,
         },
       ],
       { session },
     );
 
-    await StockMovementModel.create(
-      [
-        {
+    if (input.quantityDelta > 0) {
+      await StockMovementModel.create(
+        [
+          {
+            ownerId: user.ownerId,
+            branchId: input.branchId,
+            medicineId: med._id,
+            batchId: targetBatch?._id,
+            type: StockMovementTypeEnum.ADJUSTMENT_IN,
+            quantityDelta: input.quantityDelta,
+            unitCostMinor,
+            totalCostMinor: input.quantityDelta * unitCostMinor,
+            balanceBefore,
+            balanceAfter,
+            referenceType: "stock_adjustment",
+            referenceId: adj._id,
+            reason: input.reason,
+            performedBy: user._id,
+          },
+        ],
+        { session },
+      );
+    } else {
+      let runningBalance = balanceBefore;
+      const movements = affectedBatches.map((ab) => {
+        const after = Math.max(0, runningBalance - ab.quantity);
+        const doc = {
           ownerId: user.ownerId,
           branchId: input.branchId,
           medicineId: med._id,
-          batchId: targetBatch?._id,
-          type:
-            input.quantityDelta > 0
-              ? StockMovementTypeEnum.ADJUSTMENT_IN
-              : StockMovementTypeEnum.ADJUSTMENT_OUT,
-          quantityDelta: input.quantityDelta,
-          unitCostMinor,
-          totalCostMinor: input.quantityDelta * unitCostMinor,
-          balanceBefore,
-          balanceAfter,
+          batchId: ab.batchId,
+          type: StockMovementTypeEnum.ADJUSTMENT_OUT,
+          quantityDelta: -ab.quantity,
+          unitCostMinor: ab.unitCostMinor,
+          totalCostMinor: -ab.totalCostMinor,
+          balanceBefore: runningBalance,
+          balanceAfter: after,
           referenceType: "stock_adjustment",
           referenceId: adj._id,
           reason: input.reason,
           performedBy: user._id,
-        },
-      ],
-      { session },
-    );
+        };
+        runningBalance = after;
+        return doc;
+      });
+      if (movements.length) {
+        await StockMovementModel.create(movements, { session });
+      }
+    }
 
     await logActivity({
       userId: user._id,
@@ -654,6 +714,7 @@ export const createStockAdjustment = async (input, user, ip) => {
         availableQuantity: balanceAfter,
         adjustmentType: input.adjustmentType,
         quantityDelta: input.quantityDelta,
+        affectedBatches,
       },
       reason: input.reason,
       ip,
@@ -669,6 +730,301 @@ export const createStockAdjustment = async (input, user, ip) => {
   });
 
   return result;
+};
+
+/**
+ * Controlled Stock Removal From a Branch (Module 1):
+ * - Supports pack/strip unit conversion, FEFO or explicit batch selection, and expired-batch write-offs
+ * - Atomic conditional batch deduction preventing negative stock under concurrent load
+ * - Immutable per-batch movement ledger + StockAdjustment + audit trail (never deletes medicine or history)
+ */
+export const removeStockFromBranch = async (input, user, ip) => {
+  await assertBranchAccess(user, input.branchId, { requireActive: true });
+
+  if (input.idempotencyKey) {
+    const existing = await StockAdjustmentModel.findOne({
+      ownerId: user.ownerId,
+      idempotencyKey: input.idempotencyKey,
+    })
+      .populate("branchId", "name")
+      .populate("medicineId", "brandName brandNameAr genericName barcode isStripBased stripsPerPack")
+      .lean();
+    if (existing) {
+      return {
+        adjustment: existing,
+        affectedBatches: existing.affectedBatches ?? [],
+        baseQuantityRemoved: Math.abs(existing.quantityDelta),
+        unitType: existing.unitType ?? "base",
+        inputQuantity: existing.inputQuantity ?? Math.abs(existing.quantityDelta),
+        idempotentReplay: true,
+      };
+    }
+  }
+
+  const med = await MedicineModel.findOne({
+    _id: input.medicineId,
+    $or: [
+      { scope: "global", ownerId: null },
+      { scope: "tenant", ownerId: user.ownerId },
+    ],
+  }).lean();
+  if (!med) throw NotFoundException({ message: "Medicine not found" });
+
+  const { baseQuantity, resolvedUnitType, stripsPerPack } =
+    resolveRemovalBaseUnits({
+      quantity: input.quantity,
+      unitType: input.unitType,
+      isStripBased: Boolean(med.isStripBased),
+      stripsPerPack: med.stripsPerPack ?? 1,
+    });
+
+  const adjustmentType = mapRemovalReasonToAdjustmentType(input.reasonCategory);
+  const fullReason = buildRemovalReasonText({
+    reasonCategory: input.reasonCategory,
+    reason: input.reason,
+    notes: input.notes,
+  });
+
+  const settings = await getTenantSettings(user.ownerId);
+
+  const outcome = await runInTransaction(async (session) => {
+    const stock = await PharmacyStockModel.findOne({
+      ownerId: user.ownerId,
+      branchId: input.branchId,
+      medicineId: med._id,
+    }).session(session);
+    const balanceBefore = stock?.availableQuantity ?? 0;
+
+    const todayStart = startOfTodayUtc(settings.timezone);
+    const candidateBatches = await StockBatchModel.find({
+      ownerId: user.ownerId,
+      branchId: input.branchId,
+      medicineId: med._id,
+      remainingQuantity: { $gt: 0 },
+      ...(input.batchId ? { _id: input.batchId } : {}),
+    })
+      .sort({ expiryDate: 1, createdAt: 1, _id: 1 })
+      .session(session)
+      .lean();
+
+    const { plan, canFulfill, totalPlanned } = planBatchDeductions({
+      batches: candidateBatches,
+      removeQty: baseQuantity,
+      reasonCategory: input.reasonCategory,
+      todayStart,
+      explicitBatchId: input.batchId ?? null,
+    });
+
+    if (!canFulfill) {
+      throw BadRequestException({
+        message: input.batchId
+          ? `Insufficient remaining stock in selected batch (requested ${baseQuantity}, available ${totalPlanned})`
+          : `Insufficient available stock in branch (requested ${baseQuantity}, available ${totalPlanned})`,
+      });
+    }
+
+    const affectedBatches = [];
+    let totalCostImpactMinor = 0;
+
+    for (const step of plan) {
+      const nextStatus =
+        step.remainingAfter === 0
+          ? input.reasonCategory === "expired" || step.isExpiredBatch
+            ? BatchStatusEnum.EXPIRED
+            : BatchStatusEnum.DEPLETED
+          : undefined;
+      const updated = await StockBatchModel.findOneAndUpdate(
+        {
+          _id: step.batchId,
+          ownerId: user.ownerId,
+          branchId: input.branchId,
+          medicineId: med._id,
+          remainingQuantity: { $gte: step.quantity },
+        },
+        {
+          $inc: { remainingQuantity: -step.quantity },
+          ...(nextStatus ? { $set: { status: nextStatus } } : {}),
+        },
+        { new: true, session },
+      );
+      if (!updated) {
+        throw BadRequestException({
+          message:
+            "Concurrent stock removal detected. Available quantity changed, please retry.",
+        });
+      }
+      affectedBatches.push({
+        batchId: updated._id,
+        batchNumber: updated.batchNumber,
+        expiryDate: updated.expiryDate,
+        quantity: step.quantity,
+        unitCostMinor: step.unitCostMinor,
+        totalCostMinor: step.totalCostMinor,
+        isExpiredBatch: step.isExpiredBatch,
+      });
+      totalCostImpactMinor += step.totalCostMinor;
+    }
+
+    const updatedStock = await refreshStockSummary({
+      session,
+      ownerId: user.ownerId,
+      branchId: toObjectId(input.branchId),
+      medicineId: med._id,
+      timezone: settings.timezone,
+    });
+    const balanceAfter = updatedStock?.availableQuantity ?? 0;
+
+    const avgUnitCostMinor =
+      baseQuantity > 0 ? Math.round(totalCostImpactMinor / baseQuantity) : 0;
+
+    const [adj] = await StockAdjustmentModel.create(
+      [
+        {
+          ownerId: user.ownerId,
+          branchId: input.branchId,
+          medicineId: med._id,
+          batchId: affectedBatches[0]?.batchId,
+          adjustmentType,
+          reasonCategory: input.reasonCategory,
+          notes: input.notes?.trim() || undefined,
+          unitType: resolvedUnitType,
+          inputQuantity: input.quantity,
+          quantityDelta: -baseQuantity,
+          unitCostMinor: avgUnitCostMinor,
+          totalCostImpactMinor,
+          reason: fullReason,
+          affectedBatches: affectedBatches.map(
+            ({ isExpiredBatch: _ignored, ...rest }) => rest,
+          ),
+          ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
+          performedBy: user._id,
+        },
+      ],
+      { session },
+    );
+
+    let runningBalance = balanceBefore;
+    const movements = affectedBatches.map((ab) => {
+      const deductFromActive = ab.isExpiredBatch ? 0 : ab.quantity;
+      const after = Math.max(0, runningBalance - deductFromActive);
+      const doc = {
+        ownerId: user.ownerId,
+        branchId: input.branchId,
+        medicineId: med._id,
+        batchId: ab.batchId,
+        type: StockMovementTypeEnum.ADJUSTMENT_OUT,
+        quantityDelta: -ab.quantity,
+        unitCostMinor: ab.unitCostMinor,
+        totalCostMinor: -ab.totalCostMinor,
+        balanceBefore: runningBalance,
+        balanceAfter: after,
+        referenceType: "stock_adjustment",
+        referenceId: adj._id,
+        reason: fullReason,
+        performedBy: user._id,
+      };
+      runningBalance = after;
+      return doc;
+    });
+    if (movements.length) {
+      await StockMovementModel.create(movements, { session });
+    }
+
+    await logActivity({
+      userId: user._id,
+      ownerId: user.ownerId,
+      branchId: input.branchId,
+      action: ActivityActionEnum.STOCK_REMOVED,
+      entityType: "stock_adjustment",
+      entityId: adj._id,
+      oldValues: { availableQuantity: balanceBefore },
+      newValues: {
+        availableQuantity: balanceAfter,
+        medicineId: String(med._id),
+        medicineName: med.brandName,
+        reasonCategory: input.reasonCategory,
+        adjustmentType,
+        inputQuantity: input.quantity,
+        unitType: resolvedUnitType,
+        stripsPerPack,
+        baseQuantityRemoved: baseQuantity,
+        totalCostImpactMinor,
+        affectedBatches: affectedBatches.map((ab) => ({
+          batchId: String(ab.batchId),
+          batchNumber: ab.batchNumber,
+          quantity: ab.quantity,
+        })),
+      },
+      reason: fullReason,
+      ip,
+      session,
+    });
+
+    return {
+      adjustment: adj.toObject(),
+      affectedBatches,
+      balanceBefore,
+      balanceAfter,
+      baseQuantityRemoved: baseQuantity,
+      unitType: resolvedUnitType,
+      inputQuantity: input.quantity,
+      totalCostImpactMinor,
+    };
+  });
+
+  await scheduleForecastRecalculation({
+    ownerId: user.ownerId,
+    pairs: [{ branchId: input.branchId, medicineId: med._id }],
+  });
+
+  return outcome;
+};
+
+export const listStockAdjustments = async (query, user) => {
+  const p = parsePagination(query, {
+    sortable: ["createdAt", "adjustmentType", "quantityDelta"],
+    defaultSort: "createdAt:desc",
+  });
+  const filter = { ownerId: user.ownerId };
+  const branchScope = allowedBranchFilter(user, query.branchId);
+  if (branchScope) filter.branchId = branchScope;
+  if (query.medicineId) filter.medicineId = toObjectId(query.medicineId);
+  if (query.adjustmentType) filter.adjustmentType = query.adjustmentType;
+  if (query.from || query.to) {
+    filter.createdAt = {};
+    if (query.from) filter.createdAt.$gte = combineDateTime(query.from);
+    if (query.to) filter.createdAt.$lte = combineDateTime(query.to, "23:59");
+  }
+
+  const [rows, total] = await Promise.all([
+    StockAdjustmentModel.find(filter)
+      .sort(p.sort)
+      .skip(p.skip)
+      .limit(p.limit)
+      .populate("branchId", "name")
+      .populate(
+        "medicineId",
+        "brandName brandNameAr genericName barcode isStripBased stripsPerPack",
+      )
+      .populate("performedBy", "fullName")
+      .lean(),
+    StockAdjustmentModel.countDocuments(filter),
+  ]);
+
+  const data = rows.map((r) => {
+    if (user.role === RoleEnum.STAFF) {
+      const { unitCostMinor: _u, totalCostImpactMinor: _t, ...safe } = r;
+      return {
+        ...safe,
+        affectedBatches: (r.affectedBatches ?? []).map(
+          ({ unitCostMinor: _bu, totalCostMinor: _bt, ...b }) => b,
+        ),
+      };
+    }
+    return r;
+  });
+
+  return { count: data.length, data, meta: buildMeta({ ...p, total }) };
 };
 
 /**
@@ -812,6 +1168,29 @@ export const resetInventory = async (input, user, ip) => {
 };
 
 export const getLowStockAlerts = async (query, user) => {
+  const forecastingEnabled = await isInventoryForecastingEnabledForOwner(
+    user.ownerId,
+  );
+  if (!forecastingEnabled) {
+    const filter = {
+      ownerId: user.ownerId,
+      stockStatus: { $in: ["low_stock", "out_of_stock"] },
+    };
+    const branchScope = allowedBranchFilter(user, query.branchId);
+    if (branchScope) filter.branchId = branchScope;
+
+    const rows = await PharmacyStockModel.find(filter)
+      .sort({ availableQuantity: 1 })
+      .limit(200)
+      .populate("branchId", "name")
+      .populate(
+        "medicineId",
+        "brandName brandNameAr genericName barcode dosageForm concentration isStripBased stripsPerPack packagingType",
+      )
+      .lean();
+    return rows.map((r) => serializeStockRow(r, user.role));
+  }
+
   const result = await listForecasts(
     {
       branchId: query.branchId,

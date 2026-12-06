@@ -37,6 +37,7 @@ import {
 } from "../inventory/inventory.service.js";
 import {
   getForecastSummary,
+  isInventoryForecastingEnabledForOwner,
   listForecasts,
 } from "../inventory/forecasting.service.js";
 import { getTenantSettings } from "../settings/settings.service.js";
@@ -128,6 +129,8 @@ export const ownerDashboard = async (query, user) => {
     range.fromDate && range.toDate
       ? { [field]: { $gte: range.fromDate, $lte: range.toDate } }
       : {};
+
+  const forecastingEnabled = await isInventoryForecastingEnabledForOwner(oid);
 
   const [
     financial,
@@ -241,11 +244,20 @@ export const ownerDashboard = async (query, user) => {
       { $limit: 8 },
     ]),
     getLowStockAlerts({ branchId: query.branchId }, user),
-    getForecastSummary({ branchId: query.branchId }, user),
-    listForecasts(
-      { branchId: query.branchId, alertsOnly: "true", limit: "8", sortBy: "urgency" },
-      user,
-    ),
+    forecastingEnabled
+      ? getForecastSummary({ branchId: query.branchId }, user)
+      : Promise.resolve(null),
+    forecastingEnabled
+      ? listForecasts(
+          {
+            branchId: query.branchId,
+            alertsOnly: "true",
+            limit: "8",
+            sortBy: "urgency",
+          },
+          user,
+        )
+      : Promise.resolve(null),
     getExpiryAlerts({ branchId: query.branchId, days: 90 }, user),
     getDeadStockReport(
       { branchId: query.branchId, days: settings.slowStockDays, limit: "10" },
@@ -331,23 +343,27 @@ export const ownerDashboard = async (query, user) => {
     analytics: {
       topSelling,
       leastSelling,
-      lowStockCount: forecastSummary?.counts?.totalAlerts ?? lowStock.length,
+      lowStockCount: forecastingEnabled
+        ? (forecastSummary?.counts?.totalAlerts ?? lowStock.length)
+        : lowStock.length,
       lowStockItems: lowStock.slice(0, 10),
-      predictiveAlerts: {
-        counts: forecastSummary?.counts ?? {
-          outOfStock: 0,
-          critical: 0,
-          warning: 0,
-          approachingLow: 0,
-          normal: 0,
-          totalAlerts: 0,
-          insufficientData: 0,
-          noDemand: 0,
-          needsReorder: 0,
-        },
-        lastCalculatedAt: forecastSummary?.lastCalculatedAt ?? null,
-        urgentItems: urgentForecasts?.data ?? [],
-      },
+      predictiveAlerts: forecastingEnabled
+        ? {
+            counts: forecastSummary?.counts ?? {
+              outOfStock: 0,
+              critical: 0,
+              warning: 0,
+              approachingLow: 0,
+              normal: 0,
+              totalAlerts: 0,
+              insufficientData: 0,
+              noDemand: 0,
+              needsReorder: 0,
+            },
+            lastCalculatedAt: forecastSummary?.lastCalculatedAt ?? null,
+            urgentItems: urgentForecasts?.data ?? [],
+          }
+        : null,
       expiryCounts: expiry.counts,
       deadStockCount: deadStock.meta.total,
       deadStockFrozenCapitalMinor: deadStock.totalFrozenCapitalMinor,

@@ -10,6 +10,7 @@ const featuresObj = z
     ocr: z.boolean().optional(),
     whatsapp: z.boolean().optional(),
     multiBranchAnalytics: z.boolean().optional(),
+    inventoryForecasting: z.boolean().optional(),
     aiPrescriptionScanner: z.boolean().optional(),
     medicineProfitabilityAnalytics: z.boolean().optional(),
   })

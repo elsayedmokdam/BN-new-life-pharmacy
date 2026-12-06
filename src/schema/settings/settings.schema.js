@@ -103,6 +103,16 @@ export const updatePharmacyProfileSchema = (lang) =>
     headers: f.header(),
   });
 
+export const updateWorkspaceVisibilitySchema = () =>
+  z.object({
+    body: z.strictObject({
+      hiddenNavSections: z.array(z.string().trim().min(1).max(60)).max(50).optional(),
+      hiddenDashboardWidgets: z.array(z.string().trim().min(1).max(60)).max(50).optional(),
+      navOrder: z.array(z.string().trim().min(1).max(60)).max(50).optional(),
+    }),
+    headers: f.header(),
+  });
+
 export const updateBusinessSettingsSchema = (lang) =>
   z.object({
     body: z.strictObject({

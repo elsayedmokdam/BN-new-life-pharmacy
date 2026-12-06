@@ -17,6 +17,7 @@ import { logActivity } from "../../common/services/activity.service.js";
 import { runInTransaction } from "../../common/services/db.transaction.js";
 import {
   buildMeta,
+  buildMultiFieldTextClause,
   escapeRegex,
   parsePagination,
 } from "../../common/utils/index.js";
@@ -131,20 +132,25 @@ export const searchReferenceCatalog = async (query) => {
     ];
   } else if (query.search) {
     const s = query.search.trim();
-    const rx = new RegExp(escapeRegex(s), "i");
     const norm = normalizeReferenceText(s);
     const normRx = new RegExp(escapeRegex(norm), "i");
     const bcPrimary = buildBarcodeMatchClause("barcode", s);
     const bcArray = buildBarcodeMatchClause("barcodes", s);
+    const textClause = buildMultiFieldTextClause(s, [
+      "nameEn",
+      "nameAr",
+      "normalizedName",
+      "activeIngredient",
+      "strength",
+      "dosageForm",
+      "manufacturer",
+      "category",
+    ]);
     filter.$or = [
       ...(bcPrimary ? [bcPrimary] : []),
       ...(bcArray ? [bcArray] : []),
-      { nameEn: rx },
       { normalizedName: normRx },
-      { nameAr: rx },
-      { activeIngredient: rx },
-      { manufacturer: rx },
-      { category: rx },
+      ...(textClause ? [textClause] : []),
     ];
   }
 

@@ -7,6 +7,7 @@ const featuresSchema = new mongoose.Schema(
     ocr: { type: Boolean, default: true },
     whatsapp: { type: Boolean, default: true },
     multiBranchAnalytics: { type: Boolean, default: true },
+    inventoryForecasting: { type: Boolean, default: true },
     aiPrescriptionScanner: { type: Boolean, default: false },
     medicineProfitabilityAnalytics: { type: Boolean, default: false },
   },

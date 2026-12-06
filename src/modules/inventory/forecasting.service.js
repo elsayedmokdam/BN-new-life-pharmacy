@@ -37,6 +37,10 @@ import {
   allowedBranchFilter,
   assertBranchAccess,
 } from "../../middleware/authorization.middleware.js";
+import {
+  evaluateSubscriptionFeatureAccess,
+  getLatestTenantSubscription,
+} from "../../middleware/subscription.middleware.js";
 import { decomposeStockUnits } from "../medicine/packaging.util.js";
 import { getTenantSettings } from "../settings/settings.service.js";
 import {
@@ -47,6 +51,21 @@ import {
 
 const pairKey = (branchId, medicineId) =>
   `${String(branchId)}:${String(medicineId)}`;
+
+/**
+ * Checks whether a pharmacy tenant's active subscription includes `inventoryForecasting` (Layer 1).
+ * Preserves existing forecast data & settings when disabled (never resets or deletes them).
+ */
+export const isInventoryForecastingEnabledForOwner = async (ownerId) => {
+  const subscription = await getLatestTenantSubscription(ownerId);
+  const decision = evaluateSubscriptionFeatureAccess({
+    subscription,
+    feature: "inventoryForecasting",
+    write: false,
+    role: RoleEnum.OWNER,
+  });
+  return decision.allowed;
+};
 
 const startOfTodayUtc = (timezone = BUSINESS_TIMEZONE, now = new Date()) =>
   DateTime.fromJSDate(new Date(now), { zone: timezone }).startOf("day").toJSDate();
@@ -130,11 +149,17 @@ const loadBatchedForecastInputs = async ({
   if (bid) batchMatch.branchId = bid;
   if (medOids) batchMatch.medicineId = { $in: medOids };
 
-  // ONLY approved incoming stock transfers count as confirmed incoming stock.
-  // Draft, pending_review, or unapproved purchases are NEVER included!
+  // ONLY approved / in-transit / partially-received incoming stock transfers count as confirmed incoming stock.
+  // Draft, requested, rejected, cancelled, or unapproved purchases are NEVER included!
   const transferMatch = {
     ownerId: oid,
-    status: TransferStatusEnum.APPROVED,
+    status: {
+      $in: [
+        TransferStatusEnum.APPROVED,
+        TransferStatusEnum.IN_TRANSIT,
+        TransferStatusEnum.PARTIALLY_RECEIVED,
+      ],
+    },
   };
   if (bid) transferMatch.destinationBranchId = bid;
 
@@ -224,7 +249,19 @@ const loadBatchedForecastInputs = async ({
             branchId: "$destinationBranchId",
             medicineId: "$items.medicineId",
           },
-          incomingQty: { $sum: "$items.quantity" },
+          incomingQty: {
+            $sum: {
+              $max: [
+                0,
+                {
+                  $subtract: [
+                    { $ifNull: ["$items.dispatchedQuantity", "$items.quantity"] },
+                    { $ifNull: ["$items.receivedQuantity", 0] },
+                  ],
+                },
+              ],
+            },
+          },
         },
       },
     ]),
@@ -291,9 +328,26 @@ const loadBatchedForecastInputs = async ({
  */
 export const recalculateForecastsForOwner = async (
   ownerId,
-  { branchId = null, medicineIds = null, now = new Date(), notify = true } = {},
+  {
+    branchId = null,
+    medicineIds = null,
+    now = new Date(),
+    notify = true,
+    skipEntitlementCheck = false,
+  } = {},
 ) => {
   const oid = toObjectId(ownerId);
+  if (!skipEntitlementCheck) {
+    const entitled = await isInventoryForecastingEnabledForOwner(oid);
+    if (!entitled) {
+      return {
+        updated: 0,
+        notified: 0,
+        resolved: 0,
+        skippedReason: "feature_disabled",
+      };
+    }
+  }
   const settings = await getTenantSettings(oid);
   const timezone = settings?.timezone || BUSINESS_TIMEZONE;
   const tenantForecasting = settings?.forecasting || {};

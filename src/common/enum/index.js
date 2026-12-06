@@ -415,11 +415,21 @@ export const PurchaseReturnStatusEnum = {
 };
 
 export const TransferStatusEnum = {
+  DRAFT: "draft",
   REQUESTED: "requested",
   APPROVED: "approved",
+  IN_TRANSIT: "in_transit",
+  PARTIALLY_RECEIVED: "partially_received",
   COMPLETED: "completed",
   REJECTED: "rejected",
   CANCELLED: "cancelled",
+};
+
+export const TransferDiscrepancyResolutionEnum = {
+  WRITE_OFF: "write_off",
+  RETURN_TO_SOURCE: "return_to_source",
+  FOUND_RECEIVED: "found_received",
+  ACCEPTED_LOSS: "accepted_loss",
 };
 
 // Shifts & Blind Cash Handover
@@ -579,6 +589,13 @@ export const NotificationTypeEnum = {
   SUPPORT_TICKET_UPDATED: "support_ticket_updated",
   PLATFORM_ANNOUNCEMENT: "platform_announcement",
   FEEDBACK_UPDATED: "feedback_updated",
+  TRANSFER_REQUESTED: "transfer_requested",
+  TRANSFER_DISPATCHED: "transfer_dispatched",
+  TRANSFER_RECEIVED: "transfer_received",
+  TRANSFER_PARTIAL_RECEIVED: "transfer_partial_received",
+  TRANSFER_DISCREPANCY: "transfer_discrepancy",
+  TRANSFER_CANCELLED: "transfer_cancelled",
+  TRANSFER_REJECTED: "transfer_rejected",
   SYSTEM: "system",
 };
 
@@ -645,11 +662,16 @@ export const ActivityActionEnum = {
   PRESCRIPTION_IMAGE_ACCESSED: "prescription_image_accessed",
   PRESCRIPTION_IMAGE_PURGED: "prescription_image_purged",
   STOCK_ADJUSTED: "stock_adjusted",
+  STOCK_REMOVED: "stock_removed",
   STOCK_RESET: "stock_reset",
   TRANSFER_REQUESTED: "transfer_requested",
   TRANSFER_APPROVED: "transfer_approved",
+  TRANSFER_DISPATCHED: "transfer_dispatched",
+  TRANSFER_RECEIVED: "transfer_received",
+  TRANSFER_DISCREPANCY_RESOLVED: "transfer_discrepancy_resolved",
   TRANSFER_COMPLETED: "transfer_completed",
   TRANSFER_REJECTED: "transfer_rejected",
+  TRANSFER_CANCELLED: "transfer_cancelled",
   SALE_CREATED: "sale_created",
   RETURN_CREATED: "return_created",
   RETURN_INSPECTED: "return_inspected",
@@ -694,6 +716,7 @@ export const ActivityActionEnum = {
   ANNOUNCEMENT_ARCHIVED: "announcement_archived",
   FEEDBACK_SUBMITTED: "feedback_submitted",
   FEEDBACK_UPDATED: "feedback_updated",
+  WORKSPACE_VISIBILITY_UPDATED: "workspace_visibility_updated",
   SETTINGS_UPDATED: "settings_updated",
 };
 

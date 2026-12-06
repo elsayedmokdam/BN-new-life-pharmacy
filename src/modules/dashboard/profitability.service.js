@@ -22,6 +22,7 @@ import {
   StockForecastModel,
 } from "../../DB/models/index.js";
 import { classifyDiscountRank } from "../accounting/medicineRank.calc.js";
+import { isInventoryForecastingEnabledForOwner } from "../inventory/forecasting.service.js";
 import { getTenantSettings } from "../settings/settings.service.js";
 
 const RANK_ORDER = [
@@ -796,18 +797,20 @@ export const getMedicineProfitabilityAnalytics = async (query, user) => {
         },
       },
     ]),
-    StockForecastModel.find({
-      ownerId: oid,
-      ...branchMatch,
-      alertLevel: {
-        $in: [
-          ForecastAlertLevelEnum.CRITICAL,
-          ForecastAlertLevelEnum.OUT_OF_STOCK,
-        ],
-      },
-    })
-      .select("medicineId branchId alertLevel predictedDaysRemaining")
-      .lean(),
+    (await isInventoryForecastingEnabledForOwner(oid))
+      ? StockForecastModel.find({
+          ownerId: oid,
+          ...branchMatch,
+          alertLevel: {
+            $in: [
+              ForecastAlertLevelEnum.CRITICAL,
+              ForecastAlertLevelEnum.OUT_OF_STOCK,
+            ],
+          },
+        })
+          .select("medicineId branchId alertLevel predictedDaysRemaining")
+          .lean()
+      : Promise.resolve([]),
     PharmacyModel.find({ ownerId: oid }).select("_id name").lean(),
   ]);
 

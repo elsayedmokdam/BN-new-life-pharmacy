@@ -14,6 +14,17 @@ export const OPT_IN_PAID_FEATURES = new Set([
   "medicineProfitabilityAnalytics",
 ]);
 
+/**
+ * Features with safe backward-compatible defaults (`true`) on legacy subscriptions/plans
+ * where the boolean key did not exist yet; explicit `false` strictly disables access.
+ */
+export const LEGACY_DEFAULT_ENABLED_FEATURES = new Set([
+  "ocr",
+  "whatsapp",
+  "multiBranchAnalytics",
+  "inventoryForecasting",
+]);
+
 /** Resolves effective subscription status using current clock + grace period (UD-17). */
 export const resolveEffectiveStatus = (sub, now = new Date()) => {
   if (!sub) return null;
@@ -104,7 +115,10 @@ export const evaluateSubscriptionFeatureAccess = ({
   }
 
   if (feature) {
-    const enabled = subscription.planSnapshot?.features?.[feature] === true;
+    const rawFlag = subscription.planSnapshot?.features?.[feature];
+    const enabled = LEGACY_DEFAULT_ENABLED_FEATURES.has(feature)
+      ? rawFlag !== false
+      : rawFlag === true;
     if (!enabled) {
       return {
         allowed: false,

@@ -8,12 +8,23 @@ import {
   validationMiddleware as validation,
 } from "../../middleware/index.js";
 import { ALLOWED_IMAGE_MIMES } from "../../middleware/uploadFiles.middleware.js";
-import { posScanSchema } from "../../schema/sale/sale.schema.js";
+import {
+  posScanSchema,
+  posSmartSearchSchema,
+} from "../../schema/sale/sale.schema.js";
 import { identifyMedicineFromPosImage } from "./posImageIdentify.service.js";
+import { smartPosMedicineSearch } from "./posSmartSearch.service.js";
 import { scanBarcodeForPos } from "./sale.service.js";
 
 const router = Router();
 router.use(authentication(), authorization(RoleEnum.OWNER, RoleEnum.STAFF));
+
+router.get("/smart-search", validation(posSmartSearchSchema), async (req, res) =>
+  successResponse({
+    res,
+    data: await smartPosMedicineSearch(req.validated.query, req.user),
+  }),
+);
 
 router.post("/scan", validation(posScanSchema), async (req, res) =>
   successResponse({

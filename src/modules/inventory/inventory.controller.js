@@ -13,15 +13,21 @@ import {
   createAdjustmentSchema,
   deadStockSchema,
   expiryAlertSchema,
+  listAdjustmentsSchema,
   listBatchesSchema,
   listInventorySchema,
   listMovementsSchema,
+  removeStockSchema,
   resetInventorySchema,
 } from "../../schema/inventory/inventory.schema.js";
 import {
+  cancelTransferSchema,
   createTransferSchema,
+  dispatchTransferSchema,
   listTransfersSchema,
+  receiveTransferSchema,
   rejectTransferSchema,
+  resolveDiscrepancySchema,
   transferIdParamSchema,
   updateStockThresholdSchema,
 } from "../../schema/inventory/transfer.schema.js";
@@ -47,16 +53,24 @@ import {
   listBatches,
   listInventory,
   listMovements,
+  listStockAdjustments,
+  removeStockFromBranch,
   resetInventory,
   searchCrossBranchAvailability,
   updateStockThreshold,
 } from "./inventory.service.js";
 import {
   approveTransfer,
+  cancelTransfer,
   completeTransfer,
+  dispatchTransfer,
+  getTransferById,
   listTransfers,
+  receiveTransfer,
   rejectTransfer,
   requestTransfer,
+  resolveTransferDiscrepancy,
+  submitDraftTransfer,
 } from "./transfer.service.js";
 
 const router = Router();
@@ -71,6 +85,7 @@ router.get("/", validation(listInventorySchema), async (req, res) =>
 
 router.get(
   "/availability",
+  requirePermission("canSearchCrossBranch"),
   validation(availabilitySchema),
   async (req, res) =>
     successResponse({
@@ -97,6 +112,17 @@ router.get(
     }),
 );
 
+router.get(
+  "/adjustments",
+  requirePermission("canViewInventory"),
+  validation(listAdjustmentsSchema),
+  async (req, res) =>
+    successResponse({
+      res,
+      data: await listStockAdjustments(req.validated.query, req.user),
+    }),
+);
+
 router.post(
   "/adjustments",
   subscriptionGuard({ write: true }),
@@ -108,6 +134,21 @@ router.post(
       status: 201,
       message: "Stock adjustment recorded",
       data: await createStockAdjustment(req.validated.body, req.user, req.ip),
+    }),
+);
+
+// Controlled Stock Removal From a Branch (Module 1)
+router.post(
+  "/remove-stock",
+  subscriptionGuard({ write: true }),
+  requirePermission("canPerformStockAdjustments"),
+  validation(removeStockSchema),
+  async (req, res) =>
+    successResponse({
+      res,
+      status: 201,
+      message: "Stock quantity removed successfully",
+      data: await removeStockFromBranch(req.validated.body, req.user, req.ip),
     }),
 );
 
@@ -135,9 +176,10 @@ router.get(
     }),
 );
 
-// Smart Inventory Forecasting & Predictive Stock Alerts
+// Smart Inventory Forecasting & Predictive Stock Alerts (Subscription-gated via Layer 1 + Permission-gated via Layer 2)
 router.get(
   "/forecasts",
+  subscriptionGuard({ feature: "inventoryForecasting", write: false }),
   requirePermission("canViewStockAlerts"),
   validation(listForecastsSchema),
   async (req, res) =>
@@ -149,6 +191,7 @@ router.get(
 
 router.get(
   "/forecasts/summary",
+  subscriptionGuard({ feature: "inventoryForecasting", write: false }),
   requirePermission("canViewStockAlerts"),
   validation(forecastSummarySchema),
   async (req, res) =>
@@ -160,6 +203,7 @@ router.get(
 
 router.get(
   "/forecasts/:branchId/:medicineId",
+  subscriptionGuard({ feature: "inventoryForecasting", write: false }),
   requirePermission("canViewStockAlerts"),
   validation(forecastDetailSchema),
   async (req, res) =>
@@ -176,7 +220,7 @@ router.get(
 router.post(
   "/forecasts/recalculate",
   authorization(RoleEnum.OWNER),
-  subscriptionGuard({ write: true }),
+  subscriptionGuard({ feature: "inventoryForecasting", write: true }),
   validation(recalculateForecastsSchema),
   async (req, res) =>
     successResponse({
@@ -187,6 +231,7 @@ router.post(
         medicineIds: req.validated.body.medicineId
           ? [req.validated.body.medicineId]
           : null,
+        skipEntitlementCheck: true,
       }),
     }),
 );
@@ -194,7 +239,7 @@ router.post(
 router.patch(
   "/forecasts/medicine-settings/:medicineId",
   authorization(RoleEnum.OWNER),
-  subscriptionGuard({ write: true }),
+  subscriptionGuard({ feature: "inventoryForecasting", write: true }),
   validation(updateMedicineForecastSettingsSchema),
   async (req, res) =>
     successResponse({
@@ -231,7 +276,7 @@ router.get(
     }),
 );
 
-// Controlled Branch Stock Transfers
+// Controlled Branch Stock Transfers (Complete Multi-Step Lifecycle)
 router.get(
   "/transfers",
   validation(listTransfersSchema),
@@ -239,6 +284,16 @@ router.get(
     successResponse({
       res,
       data: await listTransfers(req.validated.query, req.user),
+    }),
+);
+
+router.get(
+  "/transfers/:id",
+  validation(transferIdParamSchema),
+  async (req, res) =>
+    successResponse({
+      res,
+      data: await getTransferById(req.validated.params.id, req.user),
     }),
 );
 
@@ -250,8 +305,20 @@ router.post(
     successResponse({
       res,
       status: 201,
-      message: "Branch stock transfer requested",
+      message: "Branch stock transfer created",
       data: await requestTransfer(req.validated.body, req.user, req.ip),
+    }),
+);
+
+router.post(
+  "/transfers/:id/submit",
+  subscriptionGuard({ write: true }),
+  validation(transferIdParamSchema),
+  async (req, res) =>
+    successResponse({
+      res,
+      message: "Draft transfer submitted for approval",
+      data: await submitDraftTransfer(req.validated.params.id, req.user, req.ip),
     }),
 );
 
@@ -264,6 +331,75 @@ router.post(
       res,
       message: "Stock transfer approved",
       data: await approveTransfer(req.validated.params.id, req.user, req.ip),
+    }),
+);
+
+router.post(
+  "/transfers/:id/dispatch",
+  subscriptionGuard({ write: true }),
+  validation(dispatchTransferSchema),
+  async (req, res) =>
+    successResponse({
+      res,
+      message: "Stock transfer dispatched (in transit)",
+      data: await dispatchTransfer(
+        req.validated.params.id,
+        req.validated.body,
+        req.user,
+        req.ip,
+      ),
+    }),
+);
+
+router.post(
+  "/transfers/:id/receive",
+  subscriptionGuard({ write: true }),
+  validation(receiveTransferSchema),
+  async (req, res) =>
+    successResponse({
+      res,
+      message: "Stock transfer receipt recorded",
+      data: await receiveTransfer(
+        req.validated.params.id,
+        req.validated.body,
+        req.user,
+        req.ip,
+      ),
+    }),
+);
+
+router.post(
+  "/transfers/:id/discrepancies/:discrepancyId/resolve",
+  subscriptionGuard({ write: true }),
+  validation(resolveDiscrepancySchema),
+  async (req, res) =>
+    successResponse({
+      res,
+      message: "Transfer discrepancy resolved",
+      data: await resolveTransferDiscrepancy(
+        req.validated.params.id,
+        req.validated.params.discrepancyId,
+        req.validated.body,
+        req.user,
+        req.ip,
+      ),
+    }),
+);
+
+router.post(
+  "/transfers/:id/cancel",
+  subscriptionGuard({ write: true }),
+  validation(cancelTransferSchema),
+  async (req, res) =>
+    successResponse({
+      res,
+      message: "Stock transfer cancelled",
+      data: await cancelTransfer(
+        req.validated.params.id,
+        req.validated.body,
+        req.user,
+        req.ip,
+      ),
     }),
 );
 

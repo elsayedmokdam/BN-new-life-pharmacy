@@ -39,6 +39,37 @@ const stockAdjustmentSchema = new mongoose.Schema(
       validate: Number.isInteger,
     },
     reason: { type: String, required: true, trim: true, maxlength: 1000 },
+    reasonCategory: {
+      type: String,
+      enum: ["damaged", "expired", "missing", "physical_correction", "other"],
+      default: undefined,
+    },
+    notes: { type: String, trim: true, maxlength: 1000 },
+    unitType: {
+      type: String,
+      enum: ["pack", "strip", "base"],
+      default: "base",
+    },
+    inputQuantity: { type: Number, min: 1, validate: Number.isInteger },
+    affectedBatches: {
+      type: [
+        {
+          _id: false,
+          batchId: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: "stock_batches",
+            required: true,
+          },
+          batchNumber: { type: String, trim: true },
+          expiryDate: { type: Date },
+          quantity: { type: Number, required: true, min: 1 },
+          unitCostMinor: { type: Number, default: 0, min: 0 },
+          totalCostMinor: { type: Number, default: 0, min: 0 },
+        },
+      ],
+      default: undefined,
+    },
+    idempotencyKey: { type: String, trim: true, maxlength: 120 },
     performedBy: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "users",
@@ -54,6 +85,13 @@ const stockAdjustmentSchema = new mongoose.Schema(
 
 stockAdjustmentSchema.index({ ownerId: 1, branchId: 1, createdAt: -1 });
 stockAdjustmentSchema.index({ ownerId: 1, adjustmentType: 1, createdAt: -1 });
+stockAdjustmentSchema.index(
+  { ownerId: 1, idempotencyKey: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { idempotencyKey: { $type: "string" } },
+  },
+);
 immutableModel(stockAdjustmentSchema);
 
 export const StockAdjustmentModel =

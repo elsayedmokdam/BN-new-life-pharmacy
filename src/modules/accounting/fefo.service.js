@@ -106,6 +106,13 @@ export const allocateFefoBatches = async ({
       expiryDate: batch.expiryDate,
       quantity: take,
       unitCostMinor: batch.effectiveUnitCostMinor,
+      effectiveUnitCostMinor: batch.effectiveUnitCostMinor,
+      unitPurchasePriceMinor: batch.unitPurchasePriceMinor,
+      supplierId: batch.supplierId ?? null,
+      purchaseInvoiceId: batch.purchaseInvoiceId ?? null,
+      sellingPriceSnapshotMinor: batch.sellingPriceSnapshotMinor ?? null,
+      purchaseDiscountPctBps: batch.purchaseDiscountPctBps ?? null,
+      purchaseDiscountRank: batch.purchaseDiscountRank ?? null,
     });
     remaining -= take;
   }
@@ -217,6 +224,14 @@ export const refreshStockSummary = async ({
       $group: {
         _id: null,
         totalQty: { $sum: "$remainingQuantity" },
+        totalCostMinor: {
+          $sum: {
+            $multiply: [
+              "$remainingQuantity",
+              { $ifNull: ["$effectiveUnitCostMinor", "$unitPurchasePriceMinor"] },
+            ],
+          },
+        },
         nearestExpiryDate: { $min: "$expiryDate" },
         weightedDiscountNum: {
           $sum: {
@@ -254,7 +269,11 @@ export const refreshStockSummary = async ({
     availableQuantity,
     stock.minStockThreshold,
   );
-  if (availableQuantity === 0) stock.weightedAvgCostMinor = 0;
+  if (availableQuantity === 0) {
+    stock.weightedAvgCostMinor = 0;
+  } else if (agg && typeof agg.totalCostMinor === "number") {
+    stock.weightedAvgCostMinor = Math.round(agg.totalCostMinor / availableQuantity);
+  }
 
   if (agg && agg.rankedQty > 0) {
     const avgBps = Math.round(agg.weightedDiscountNum / agg.rankedQty);

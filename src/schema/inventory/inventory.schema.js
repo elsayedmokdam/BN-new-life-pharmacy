@@ -79,6 +79,54 @@ export const createAdjustmentSchema = (lang) =>
     headers: f.header(),
   });
 
+export const removeStockSchema = (lang) =>
+  z.object({
+    body: z
+      .strictObject({
+        branchId: f.mongoId(lang),
+        medicineId: f.mongoId(lang),
+        batchId: f.optionalId(lang),
+        quantity: z.coerce.number().int().min(1, "Quantity must be at least 1"),
+        unitType: z.enum(["pack", "strip", "base"]).optional().default("base"),
+        reasonCategory: z.enum([
+          "damaged",
+          "expired",
+          "missing",
+          "physical_correction",
+          "other",
+        ]),
+        reason: z.string().trim().max(500).optional(),
+        notes: z.string().trim().max(1000).optional(),
+        idempotencyKey: z.string().trim().min(4).max(120).optional(),
+      })
+      .superRefine((body, ctx) => {
+        if (
+          body.reasonCategory === "other" &&
+          (!body.reason || body.reason.trim().length < 3)
+        ) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["reason"],
+            message: "Explanation is required when reason is 'other'",
+          });
+        }
+      }),
+    headers: f.header(),
+  });
+
+export const listAdjustmentsSchema = (lang) =>
+  z.object({
+    query: z.strictObject({
+      ...f.pagination,
+      branchId: f.optionalId(lang),
+      medicineId: f.optionalId(lang),
+      adjustmentType: z.enum(Object.values(StockAdjustmentTypeEnum)).optional(),
+      from: f.optionalDate(lang),
+      to: f.optionalDate(lang),
+    }),
+    headers: f.header(),
+  });
+
 export const resetInventorySchema = (lang) =>
   z.object({
     body: z

@@ -168,6 +168,20 @@ const settingSchema = new mongoose.Schema(
     defaultMaxDiscountBps: { type: Number, default: 1000, min: 0, max: 10000, validate: Number.isInteger },
     allowAnonymousReturns: { type: Boolean, default: true },
 
+    // Owner Workspace Section Visibility (UI customization ONLY — never alters permissions or subscription entitlements)
+    workspaceVisibility: {
+      type: new mongoose.Schema(
+        {
+          hiddenNavSections: { type: [String], default: () => [] },
+          hiddenDashboardWidgets: { type: [String], default: () => [] },
+          navOrder: { type: [String], default: () => [] },
+          updatedAt: { type: Date, default: null },
+        },
+        { _id: false },
+      ),
+      default: () => ({}),
+    },
+
     // Platform Settings (scope = "platform")
     subscriptionGraceDays: {
       type: Number,

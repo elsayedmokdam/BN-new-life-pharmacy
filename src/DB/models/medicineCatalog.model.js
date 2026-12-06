@@ -178,6 +178,8 @@ medicineCatalogSchema.index({ barcodes: 1 });
 medicineCatalogSchema.index({ normalizedName: 1 });
 medicineCatalogSchema.index({ nameAr: 1 });
 medicineCatalogSchema.index({ activeIngredient: 1 });
+medicineCatalogSchema.index({ activeIngredient: 1, dosageForm: 1 });
+medicineCatalogSchema.index({ dosageForm: 1, strength: 1 });
 
 export const MedicineCatalogModel =
   mongoose.models.medicine_catalog ||
