@@ -39,6 +39,8 @@ export const WORKSPACE_NAV_CATALOG = [
   { key: "branches", category: "management", requiredFeature: null },
   { key: "staff", category: "management", requiredFeature: null },
   { key: "auditLogs", category: "management", requiredFeature: null },
+  { key: "platformServices", category: "services", requiredFeature: null },
+  { key: "myServiceRequests", category: "services", requiredFeature: null },
   { key: "helpSupport", category: "support", requiredFeature: null },
 ];
 
@@ -58,6 +60,7 @@ export const WORKSPACE_DASHBOARD_WIDGET_CATALOG = [
     category: "dashboard",
     requiredFeature: "medicineProfitabilityAnalytics",
   },
+  { key: "platformServices", category: "dashboard", requiredFeature: null },
   { key: "onboarding", category: "dashboard", requiredFeature: null },
   { key: "platformContact", category: "dashboard", requiredFeature: null },
 ];

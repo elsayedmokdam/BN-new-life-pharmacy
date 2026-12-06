@@ -474,6 +474,53 @@ export const FileCategoryEnum = {
   PHARMACY_LOGO: "pharmacy_logo",
   PRESCRIPTION: "prescription",
   SUPPORT_ATTACHMENT: "support_attachment",
+  PLATFORM_SERVICE_IMAGE: "platform_service_image",
+  SERVICE_REQUEST_ATTACHMENT: "service_request_attachment",
+};
+
+// Platform Services Marketplace
+export const PlatformServiceCategoryEnum = {
+  HARDWARE_EQUIPMENT: "hardware_equipment",
+  INSTALLATION_MAINTENANCE: "installation_maintenance",
+  PRINTING_BRANDING: "printing_branding",
+  DIGITAL_SERVICES: "digital_services",
+  TRAINING_CONSULTING: "training_consulting",
+  OTHER_SERVICES: "other_services",
+};
+
+export const PlatformServicePricingModeEnum = {
+  FIXED: "fixed",
+  STARTING_FROM: "starting_from",
+  PRICE_RANGE: "price_range",
+  CUSTOM_QUOTATION: "custom_quotation",
+  FREE: "free",
+};
+
+export const PlatformServicePlacementEnum = {
+  OWNER_DASHBOARD: "owner_dashboard",
+  OWNER_SERVICES_PAGE: "owner_services_page",
+  OWNER_SIDEBAR: "owner_sidebar",
+  OWNER_LOGIN_PAGE: "owner_login_page",
+  OWNER_SETTINGS: "owner_settings",
+  OWNER_SUBSCRIPTION: "owner_subscription",
+};
+
+export const ServiceRequestStatusEnum = {
+  NEW_REQUEST: "new_request",
+  UNDER_REVIEW: "under_review",
+  CONTACTED: "contacted",
+  QUOTATION_SENT: "quotation_sent",
+  APPROVED: "approved",
+  IN_PROGRESS: "in_progress",
+  ON_HOLD: "on_hold",
+  COMPLETED: "completed",
+  REJECTED: "rejected",
+  CANCELLED: "cancelled",
+};
+
+export const ServiceRequestSourceEnum = {
+  AUTHENTICATED_OWNER: "authenticated_owner",
+  PUBLIC_LEAD: "public_lead",
 };
 
 // Subscription Upgrade Requests
@@ -596,6 +643,12 @@ export const NotificationTypeEnum = {
   TRANSFER_DISCREPANCY: "transfer_discrepancy",
   TRANSFER_CANCELLED: "transfer_cancelled",
   TRANSFER_REJECTED: "transfer_rejected",
+  SERVICE_REQUEST_CREATED: "service_request_created",
+  SERVICE_LEAD_CREATED: "service_lead_created",
+  SERVICE_REQUEST_UPDATED: "service_request_updated",
+  SERVICE_REQUEST_QUOTED: "service_request_quoted",
+  SERVICE_REQUEST_INFO_REQUESTED: "service_request_info_requested",
+  SERVICE_REQUEST_OWNER_REPLIED: "service_request_owner_replied",
   SYSTEM: "system",
 };
 
@@ -717,6 +770,15 @@ export const ActivityActionEnum = {
   FEEDBACK_SUBMITTED: "feedback_submitted",
   FEEDBACK_UPDATED: "feedback_updated",
   WORKSPACE_VISIBILITY_UPDATED: "workspace_visibility_updated",
+  PLATFORM_SERVICE_CREATED: "platform_service_created",
+  PLATFORM_SERVICE_UPDATED: "platform_service_updated",
+  PLATFORM_SERVICE_ARCHIVED: "platform_service_archived",
+  PLATFORM_SERVICE_DELETED: "platform_service_deleted",
+  SERVICE_REQUEST_CREATED: "service_request_created",
+  SERVICE_LEAD_CREATED: "service_lead_created",
+  SERVICE_REQUEST_UPDATED: "service_request_updated",
+  SERVICE_REQUEST_CANCELLED: "service_request_cancelled",
+  SERVICE_REQUEST_LEAD_LINKED: "service_request_lead_linked",
   SETTINGS_UPDATED: "settings_updated",
 };
 

@@ -86,6 +86,57 @@ export const fileUploadMiddleware =
     });
   };
 
+export const multiFileUploadMiddleware =
+  ({
+    fieldName = "attachments",
+    allowedMimes = ALLOWED_DOC_MIMES,
+    maxFiles = 5,
+    maxMb = MAX_UPLOAD_MB,
+  } = {}) =>
+  (req, res, next) => {
+    if (!req.is("multipart/form-data")) {
+      req.uploadedFiles = [];
+      return next();
+    }
+    multer({
+      storage: multer.memoryStorage(),
+      limits: { fileSize: maxMb * 1024 * 1024, files: maxFiles, fields: 60 },
+    }).array(fieldName, maxFiles)(req, res, async (err) => {
+      try {
+        if (err) {
+          const message =
+            err.code === "LIMIT_FILE_SIZE"
+              ? `Each file must be at most ${maxMb}MB`
+              : err.code === "LIMIT_FILE_COUNT"
+                ? `At most ${maxFiles} attachments are allowed`
+                : err.message;
+          throw BadRequestException({ message });
+        }
+        const validated = [];
+        for (const f of req.files ?? []) {
+          const detected = await fileTypeFromBuffer(f.buffer);
+          if (!detected || !allowedMimes.includes(detected.mime)) {
+            throw BadRequestException({
+              message: `Unsupported file format. Allowed: ${formatAllowedMimes(allowedMimes)}`,
+            });
+          }
+          validated.push({
+            buffer: f.buffer,
+            mimeType: detected.mime,
+            ext: detected.ext,
+            size: f.size,
+            originalName: String(f.originalname ?? "").slice(0, 180),
+            checksumSha256: sha256Buffer(f.buffer),
+          });
+        }
+        req.uploadedFiles = validated;
+        next();
+      } catch (error) {
+        next(error);
+      }
+    });
+  };
+
 export const savePrivateFile = async ({
   file,
   category,

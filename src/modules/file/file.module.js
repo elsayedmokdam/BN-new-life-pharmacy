@@ -13,6 +13,7 @@ import { logActivity } from "../../common/services/activity.service.js";
 import {
   FileModel,
   PrescriptionScanModel,
+  ServiceRequestModel,
   SupportTicketModel,
 } from "../../DB/models/index.js";
 import {
@@ -31,8 +32,11 @@ router.get("/:id", validation(idSchema), async (req, res) => {
 
   // Tenant & role isolation check on private file downloads
   if (req.user.role === RoleEnum.SUPER_ADMIN) {
-    if (file.category === FileCategoryEnum.SUBSCRIPTION_VOUCHER) {
-      // Allowed: platform subscription cash voucher
+    if (
+      file.category === FileCategoryEnum.SUBSCRIPTION_VOUCHER ||
+      file.category === FileCategoryEnum.PLATFORM_SERVICE_IMAGE
+    ) {
+      // Allowed: platform subscription cash voucher or platform service banner
     } else if (file.category === FileCategoryEnum.SUPPORT_ATTACHMENT) {
       const linked = await SupportTicketModel.exists({
         "messages.attachmentFileIds": file._id,
@@ -42,24 +46,46 @@ router.get("/:id", validation(idSchema), async (req, res) => {
           message: "Super Admin can only access attachments linked to support tickets",
         });
       }
+    } else if (file.category === FileCategoryEnum.SERVICE_REQUEST_ATTACHMENT) {
+      const linked = await ServiceRequestModel.exists({
+        $or: [
+          { attachmentFileIds: file._id },
+          { "activities.attachmentFileIds": file._id },
+        ],
+      });
+      if (!linked) {
+        throw ForbiddenException({
+          message:
+            "Super Admin can only access attachments linked to service requests",
+        });
+      }
     } else {
       throw ForbiddenException({
         message: "Super Admin cannot access private pharmacy documents",
       });
     }
   } else {
-    if (String(file.ownerId) !== String(req.user.ownerId)) {
-      throw ForbiddenException({ message: "Access to this file is denied" });
-    }
-    // Staff must never download owner-only billing vouchers or support ticket attachments
-    if (
-      req.user.role === RoleEnum.STAFF &&
-      (file.category === FileCategoryEnum.SUBSCRIPTION_VOUCHER ||
-        file.category === FileCategoryEnum.SUPPORT_ATTACHMENT)
-    ) {
-      throw ForbiddenException({
-        message: "Only the pharmacy owner can access this document",
-      });
+    if (file.category === FileCategoryEnum.PLATFORM_SERVICE_IMAGE) {
+      if (req.user.role === RoleEnum.STAFF) {
+        throw ForbiddenException({
+          message: "Platform service media is only available to pharmacy owners",
+        });
+      }
+    } else {
+      if (String(file.ownerId) !== String(req.user.ownerId)) {
+        throw ForbiddenException({ message: "Access to this file is denied" });
+      }
+      // Staff must never download owner-only billing vouchers, support attachments, or service request attachments
+      if (
+        req.user.role === RoleEnum.STAFF &&
+        (file.category === FileCategoryEnum.SUBSCRIPTION_VOUCHER ||
+          file.category === FileCategoryEnum.SUPPORT_ATTACHMENT ||
+          file.category === FileCategoryEnum.SERVICE_REQUEST_ATTACHMENT)
+      ) {
+        throw ForbiddenException({
+          message: "Only the pharmacy owner can access this document",
+        });
+      }
     }
   }
 
