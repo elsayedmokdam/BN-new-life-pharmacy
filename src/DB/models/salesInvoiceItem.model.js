@@ -108,6 +108,7 @@ salesInvoiceItemSchema.index({ salesInvoiceId: 1 });
 salesInvoiceItemSchema.index({ ownerId: 1, scannedBarcode: 1 });
 salesInvoiceItemSchema.index({ ownerId: 1, medicineId: 1, soldAt: -1 });
 salesInvoiceItemSchema.index({ ownerId: 1, branchId: 1, soldAt: -1 });
+salesInvoiceItemSchema.index({ ownerId: 1, branchId: 1, medicineId: 1, soldAt: -1 });
 
 export const SalesInvoiceItemModel =
   mongoose.models.sales_invoice_items ||

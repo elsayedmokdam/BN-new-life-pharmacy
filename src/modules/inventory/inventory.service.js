@@ -45,6 +45,11 @@ import {
   refreshStockSummary,
   startOfTodayUtc,
 } from "../accounting/fefo.service.js";
+import {
+  listForecasts,
+  recalculateForecastsForOwner,
+  scheduleForecastRecalculation,
+} from "./forecasting.service.js";
 import { parseScannedBarcode } from "../medicine/barcode.parser.js";
 import { buildBarcodeMatchClause } from "../medicine/barcodeSearch.service.js";
 import { getTenantSettings } from "../settings/settings.service.js";
@@ -658,6 +663,11 @@ export const createStockAdjustment = async (input, user, ip) => {
     return adj.toObject();
   });
 
+  await scheduleForecastRecalculation({
+    ownerId: user.ownerId,
+    pairs: [{ branchId: input.branchId, medicineId: med._id }],
+  });
+
   return result;
 };
 
@@ -792,22 +802,32 @@ export const resetInventory = async (input, user, ip) => {
     severity: "warning",
   });
 
+  recalculateForecastsForOwner(user.ownerId, {
+    branchId: input.branchId ?? null,
+  }).catch((e) =>
+    console.error("Forecast recalculation after stock reset failed:", e.message),
+  );
+
   return summary;
 };
 
 export const getLowStockAlerts = async (query, user) => {
-  const filter = {
-    ownerId: user.ownerId,
-    stockStatus: { $in: ["low_stock", "out_of_stock"] },
-  };
-  if (query.branchId) filter.branchId = toObjectId(query.branchId);
-  const rows = await PharmacyStockModel.find(filter)
-    .sort({ availableQuantity: 1 })
-    .limit(200)
-    .populate("branchId", "name")
-    .populate("medicineId", "brandName genericName barcode")
-    .lean();
-  return rows.map((r) => serializeStockRow(r, RoleEnum.OWNER));
+  const result = await listForecasts(
+    {
+      branchId: query.branchId,
+      alertsOnly: "true",
+      limit: "200",
+      sortBy: "urgency",
+    },
+    user,
+  );
+  // Maintain backward-compatible StockRow shape while backed by StockForecastModel (single source of truth)
+  return result.data.map((f) => ({
+    ...f,
+    availableQuantity: f.availableSellableStock,
+    stockStatus:
+      f.alertLevel === "out_of_stock" ? "out_of_stock" : "low_stock",
+  }));
 };
 
 export const getExpiryAlerts = async (query, user) => {

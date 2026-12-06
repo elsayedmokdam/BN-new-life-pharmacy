@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { ActivityActionEnum, RoleEnum } from "../../common/enum/index.js";
+import { BadRequestException } from "../../common/exceptions/index.js";
 import { logActivity } from "../../common/services/activity.service.js";
 import { ALLOWED_LOGO_MIMES } from "../../common/utils/imageDimensions.util.js";
 import { successResponse } from "../../common/utils/index.js";
@@ -24,6 +25,10 @@ import {
   updatePharmacyProfile,
   uploadPharmacyLogo,
 } from "./branding.service.js";
+import {
+  DEFAULT_FORECASTING_CONFIG,
+} from "../inventory/forecasting.calc.js";
+import { recalculateForecastsForOwner } from "../inventory/forecasting.service.js";
 import {
   getPlatformSettings,
   getTenantSettings,
@@ -171,6 +176,7 @@ router.get(
   authorization(RoleEnum.OWNER),
   async (req, res) => {
     const s = await getTenantSettings(req.user.ownerId);
+    const f = s.forecasting || {};
     return successResponse({
       res,
       data: {
@@ -180,6 +186,27 @@ router.get(
         costPolicy: s.costPolicy,
         defaultMaxDiscountBps: s.defaultMaxDiscountBps ?? 1000,
         allowAnonymousReturns: s.allowAnonymousReturns ?? true,
+        forecasting: {
+          analysisPeriodDays:
+            f.analysisPeriodDays ?? DEFAULT_FORECASTING_CONFIG.analysisPeriodDays,
+          approachingLowDays:
+            f.approachingLowDays ?? DEFAULT_FORECASTING_CONFIG.approachingLowDays,
+          warningDays: f.warningDays ?? DEFAULT_FORECASTING_CONFIG.warningDays,
+          criticalDays: f.criticalDays ?? DEFAULT_FORECASTING_CONFIG.criticalDays,
+          weights:
+            Array.isArray(f.weights) && f.weights.length === 3
+              ? f.weights
+              : DEFAULT_FORECASTING_CONFIG.weights,
+          defaultLeadTimeDays:
+            f.defaultLeadTimeDays ??
+            DEFAULT_FORECASTING_CONFIG.defaultLeadTimeDays,
+          defaultSafetyStockDays:
+            f.defaultSafetyStockDays ??
+            DEFAULT_FORECASTING_CONFIG.defaultSafetyStockDays,
+          defaultReorderCoverageDays:
+            f.defaultReorderCoverageDays ??
+            DEFAULT_FORECASTING_CONFIG.defaultReorderCoverageDays,
+        },
       },
     });
   },
@@ -191,9 +218,34 @@ router.patch(
   validation(updateInventorySettingsSchema),
   async (req, res) => {
     const before = await getTenantSettings(req.user.ownerId);
+    const { forecasting, ...restBody } = req.validated.body;
+    const setPayload = { ...restBody, updatedBy: req.user._id };
+
+    if (forecasting) {
+      const merged = {
+        ...(before.forecasting || {}),
+        ...forecasting,
+      };
+      const crit = merged.criticalDays ?? DEFAULT_FORECASTING_CONFIG.criticalDays;
+      const warn = merged.warningDays ?? DEFAULT_FORECASTING_CONFIG.warningDays;
+      const appr =
+        merged.approachingLowDays ?? DEFAULT_FORECASTING_CONFIG.approachingLowDays;
+      if (!(crit < warn && warn < appr)) {
+        throw BadRequestException({
+          message:
+            "Coverage thresholds must satisfy: Critical < Warning < Approaching Low",
+        });
+      }
+      for (const [k, v] of Object.entries(forecasting)) {
+        if (v !== undefined) {
+          setPayload[`forecasting.${k}`] = v;
+        }
+      }
+    }
+
     const updated = await SettingModel.findOneAndUpdate(
       { scope: "tenant", ownerId: req.user.ownerId },
-      { $set: { ...req.validated.body, updatedBy: req.user._id } },
+      { $set: setPayload },
       { new: true },
     ).lean();
     await logActivity({
@@ -205,10 +257,19 @@ router.patch(
         defaultMinStockThreshold: before.defaultMinStockThreshold,
         slowStockDays: before.slowStockDays,
         expiryAlertDays: before.expiryAlertDays,
+        forecasting: before.forecasting,
       },
       newValues: req.validated.body,
       ip: req.ip,
     });
+
+    if (forecasting) {
+      // Non-blocking background refresh so updated coverage thresholds take effect immediately
+      recalculateForecastsForOwner(req.user.ownerId).catch((e) =>
+        console.error("Forecast recalculation after settings update failed:", e.message),
+      );
+    }
+
     return successResponse({
       res,
       message: "Inventory settings updated",

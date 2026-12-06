@@ -40,6 +40,46 @@ const tenantMedicineSettingSchema = new mongoose.Schema(
       min: 0,
       validate: (v) => v === undefined || Number.isInteger(v),
     },
+    forecasting: {
+      type: new mongoose.Schema(
+        {
+          analysisPeriodDays: {
+            type: Number,
+            default: null,
+            min: 30,
+            max: 180,
+            validate: (v) => v === null || v === undefined || Number.isInteger(v),
+          },
+          leadTimeDays: {
+            type: Number,
+            default: null,
+            min: 0,
+            max: 180,
+            validate: (v) => v === null || v === undefined || Number.isInteger(v),
+          },
+          safetyStockDays: {
+            type: Number,
+            default: null,
+            min: 0,
+            max: 180,
+            validate: (v) => v === null || v === undefined || Number.isInteger(v),
+          },
+          desiredCoverageDays: {
+            type: Number,
+            default: null,
+            min: 7,
+            max: 365,
+            validate: (v) => v === null || v === undefined || Number.isInteger(v),
+          },
+          alertsEnabled: {
+            type: Boolean,
+            default: true,
+          },
+        },
+        { _id: false },
+      ),
+      default: () => ({}),
+    },
     updatedBy: { type: mongoose.Schema.Types.ObjectId, ref: "users" },
   },
   {

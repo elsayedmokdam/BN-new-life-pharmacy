@@ -101,6 +101,7 @@ const stockTransferSchema = new mongoose.Schema(
 
 stockTransferSchema.index({ ownerId: 1, transferNumber: 1 }, { unique: true });
 stockTransferSchema.index({ ownerId: 1, status: 1, createdAt: -1 });
+stockTransferSchema.index({ ownerId: 1, destinationBranchId: 1, status: 1 });
 stockTransferSchema.index(
   { ownerId: 1, idempotencyKey: 1 },
   {

@@ -41,6 +41,7 @@ import {
   assertBranchAccess,
 } from "../../middleware/authorization.middleware.js";
 import { refreshStockSummary } from "../accounting/fefo.service.js";
+import { scheduleForecastRecalculation } from "../inventory/forecasting.service.js";
 import { getTenantSettings } from "../settings/settings.service.js";
 import { appendSupplierLedgerEntry } from "../supplier/supplierLedger.service.js";
 
@@ -461,6 +462,14 @@ export const approvePurchaseReturn = async (id, user, ip) => {
     });
 
     return claimed.toObject();
+  });
+
+  await scheduleForecastRecalculation({
+    ownerId: user.ownerId,
+    pairs: (approvedDoc.items ?? []).map((it) => ({
+      branchId: approvedDoc.branchId,
+      medicineId: it.medicineId,
+    })),
   });
 
   return approvedDoc;

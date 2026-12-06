@@ -35,6 +35,7 @@ import {
   allocateFefoBatches,
   refreshStockSummary,
 } from "../accounting/fefo.service.js";
+import { scheduleForecastRecalculation } from "./forecasting.service.js";
 import { getTenantSettings } from "../settings/settings.service.js";
 
 const assertTransferApprover = (user) => {
@@ -216,6 +217,15 @@ export const approveTransfer = async (id, user, ip) => {
     entityId: transfer._id,
     metadata: { transferNumber: transfer.transferNumber },
     ipAddress: ip,
+  });
+
+  // Approved incoming transfers count as confirmed incoming stock on destination branch
+  await scheduleForecastRecalculation({
+    ownerId: user.ownerId,
+    pairs: transfer.items.map((it) => ({
+      branchId: transfer.destinationBranchId,
+      medicineId: it.medicineId,
+    })),
   });
 
   return transfer.toObject();
@@ -449,18 +459,18 @@ export const completeTransfer = async (id, user, ip) => {
     ipAddress: ip,
   });
 
-  for (const ev of lowStockEvents) {
-    await upsertLowStockAlert({
-      ownerId: user.ownerId,
-      ...ev,
-    });
+  // Recalculate predictive forecasts for BOTH source & destination branches (non-blocking)
+  const affectedPairs = [];
+  for (const it of completed.items ?? []) {
+    affectedPairs.push(
+      { branchId: completed.sourceBranchId, medicineId: it.medicineId },
+      { branchId: completed.destinationBranchId, medicineId: it.medicineId },
+    );
   }
-  for (const rk of replenishedEvents) {
-    await resolveLowStockAlert({
-      ownerId: user.ownerId,
-      ...rk,
-    });
-  }
+  await scheduleForecastRecalculation({
+    ownerId: user.ownerId,
+    pairs: affectedPairs,
+  });
 
   return completed;
 };
@@ -473,6 +483,7 @@ export const rejectTransfer = async (id, input, user, ip) => {
   });
   if (!transfer)
     throw NotFoundException({ message: "Stock transfer not found" });
+  const wasApproved = transfer.status === TransferStatusEnum.APPROVED;
   if (
     transfer.status !== TransferStatusEnum.REQUESTED &&
     transfer.status !== TransferStatusEnum.APPROVED
@@ -499,6 +510,16 @@ export const rejectTransfer = async (id, input, user, ip) => {
     metadata: { transferNumber: transfer.transferNumber },
     ipAddress: ip,
   });
+
+  if (wasApproved) {
+    await scheduleForecastRecalculation({
+      ownerId: user.ownerId,
+      pairs: transfer.items.map((it) => ({
+        branchId: transfer.destinationBranchId,
+        medicineId: it.medicineId,
+      })),
+    });
+  }
 
   return transfer.toObject();
 };

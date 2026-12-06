@@ -77,6 +77,7 @@ import {
   previewFefoBatches,
   refreshStockSummary,
 } from "../accounting/fefo.service.js";
+import { scheduleForecastRecalculation } from "../inventory/forecasting.service.js";
 import { identifyMedicineByBarcode } from "../medicine/medicine.service.js";
 import { parseScannedBarcode } from "../medicine/barcode.parser.js";
 import { buildBarcodeMatchClause } from "../medicine/barcodeSearch.service.js";
@@ -1061,18 +1062,14 @@ export const createSale = async (input, user, ip) => {
     return sale._id;
   });
 
-  // Non-blocking deduplicated smart low-stock alerts for Owner
-  for (const ev of lowStockEvents) {
-    await upsertLowStockAlert({
-      ownerId: user.ownerId,
+  // Non-blocking predictive stock forecast recalculation & state-transition alerts
+  await scheduleForecastRecalculation({
+    ownerId: user.ownerId,
+    pairs: (input.items ?? []).map((it) => ({
       branchId: input.branchId,
-      medicineId: ev.medicineId,
-      brandName: ev.brandName,
-      availableQuantity: ev.availableQuantity,
-      threshold: ev.threshold,
-      suggestedReorderQty: ev.suggestedReorderQty ?? 0,
-    });
-  }
+      medicineId: it.medicineId,
+    })),
+  });
 
   return { sale: await getSale(createdId, user), duplicate: false };
 };
@@ -2221,6 +2218,16 @@ export const createReturn = async (input, user, ip) => {
   })
     .populate("medicineId", "brandName")
     .lean();
+
+  // Recalculate predictive forecasts after finalized sales return (non-blocking)
+  await scheduleForecastRecalculation({
+    ownerId: user.ownerId,
+    pairs: items.map((it) => ({
+      branchId: saved.branchId?._id ?? saved.branchId,
+      medicineId: it.medicineId?._id ?? it.medicineId,
+    })),
+  });
+
   return serializeReturn(saved, items, user.role);
 };
 

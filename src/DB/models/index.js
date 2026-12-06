@@ -25,6 +25,7 @@ export { PurchaseInvoiceItemModel } from "./purchaseInvoiceItem.model.js";
 export { PurchaseReturnModel } from "./purchaseReturn.model.js";
 export { SupplierCreditModel } from "./supplierCredit.model.js";
 export { PharmacyStockModel } from "./pharmacyStock.model.js";
+export { StockForecastModel } from "./stockForecast.model.js";
 export { StockBatchModel } from "./stockBatch.model.js";
 export { StockMovementModel } from "./stockMovement.model.js";
 export { StockAdjustmentModel } from "./stockAdjustment.model.js";

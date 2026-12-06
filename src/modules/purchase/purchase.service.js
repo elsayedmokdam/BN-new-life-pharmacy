@@ -49,6 +49,7 @@ import {
   validateScannerItemPricing,
 } from "../accounting/costing.calc.js";
 import { refreshStockSummary } from "../accounting/fefo.service.js";
+import { scheduleForecastRecalculation } from "../inventory/forecasting.service.js";
 import { getTenantSettings } from "../settings/settings.service.js";
 
 const validateAndComputeItems = async (items, ownerId) => {
@@ -641,14 +642,23 @@ export const approvePurchase = async (id, user, ip) => {
     });
   });
 
-  // Auto-resolve active low-stock alerts when replenished above threshold
+  // Recalculate predictive stock forecasts for all replenished medicines (non-blocking)
+  const affectedPairs = [];
   for (const rk of replenishedKeys) {
-    await resolveLowStockAlert({
-      ownerId: user.ownerId,
-      branchId: rk.branchId,
-      medicineId: rk.medicineId,
-    });
+    affectedPairs.push({ branchId: rk.branchId, medicineId: rk.medicineId });
   }
+  const purchaseItemsForForecast = await PurchaseInvoiceItemModel.find({
+    purchaseInvoiceId: id,
+  })
+    .select("medicineId")
+    .lean();
+  for (const pi of purchaseItemsForForecast) {
+    affectedPairs.push({ branchId: existing.branchId, medicineId: pi.medicineId });
+  }
+  await scheduleForecastRecalculation({
+    ownerId: user.ownerId,
+    pairs: affectedPairs,
+  });
 
   return getPurchase(id, user);
 };
@@ -811,6 +821,21 @@ export const cancelPurchase = async (id, { reason }, user, ip) => {
       session,
     });
   });
+
+  if (inv.status === PurchaseStatusEnum.APPROVED) {
+    const cancelledItems = await PurchaseInvoiceItemModel.find({
+      purchaseInvoiceId: inv._id,
+    })
+      .select("medicineId")
+      .lean();
+    await scheduleForecastRecalculation({
+      ownerId: user.ownerId,
+      pairs: cancelledItems.map((it) => ({
+        branchId: inv.branchId,
+        medicineId: it.medicineId,
+      })),
+    });
+  }
 
   return getPurchase(id, user);
 };

@@ -26,6 +26,20 @@ import {
   updateStockThresholdSchema,
 } from "../../schema/inventory/transfer.schema.js";
 import {
+  forecastDetailSchema,
+  forecastSummarySchema,
+  listForecastsSchema,
+  recalculateForecastsSchema,
+  updateMedicineForecastSettingsSchema,
+} from "../../schema/inventory/forecasting.schema.js";
+import {
+  getForecastSummary,
+  getMedicineForecastDetail,
+  listForecasts,
+  recalculateForecastsForOwner,
+  updateMedicineForecastSettings,
+} from "./forecasting.service.js";
+import {
   createStockAdjustment,
   getDeadStockReport,
   getExpiryAlerts,
@@ -113,11 +127,85 @@ router.post(
 
 router.get(
   "/alerts/low-stock",
-  authorization(RoleEnum.OWNER),
+  requirePermission("canViewStockAlerts"),
   async (req, res) =>
     successResponse({
       res,
       data: await getLowStockAlerts(req.query, req.user),
+    }),
+);
+
+// Smart Inventory Forecasting & Predictive Stock Alerts
+router.get(
+  "/forecasts",
+  requirePermission("canViewStockAlerts"),
+  validation(listForecastsSchema),
+  async (req, res) =>
+    successResponse({
+      res,
+      data: await listForecasts(req.validated.query, req.user),
+    }),
+);
+
+router.get(
+  "/forecasts/summary",
+  requirePermission("canViewStockAlerts"),
+  validation(forecastSummarySchema),
+  async (req, res) =>
+    successResponse({
+      res,
+      data: await getForecastSummary(req.validated.query, req.user),
+    }),
+);
+
+router.get(
+  "/forecasts/:branchId/:medicineId",
+  requirePermission("canViewStockAlerts"),
+  validation(forecastDetailSchema),
+  async (req, res) =>
+    successResponse({
+      res,
+      data: await getMedicineForecastDetail(
+        req.validated.params.branchId,
+        req.validated.params.medicineId,
+        req.user,
+      ),
+    }),
+);
+
+router.post(
+  "/forecasts/recalculate",
+  authorization(RoleEnum.OWNER),
+  subscriptionGuard({ write: true }),
+  validation(recalculateForecastsSchema),
+  async (req, res) =>
+    successResponse({
+      res,
+      message: "Inventory forecasts recalculated",
+      data: await recalculateForecastsForOwner(req.user.ownerId, {
+        branchId: req.validated.body.branchId ?? null,
+        medicineIds: req.validated.body.medicineId
+          ? [req.validated.body.medicineId]
+          : null,
+      }),
+    }),
+);
+
+router.patch(
+  "/forecasts/medicine-settings/:medicineId",
+  authorization(RoleEnum.OWNER),
+  subscriptionGuard({ write: true }),
+  validation(updateMedicineForecastSettingsSchema),
+  async (req, res) =>
+    successResponse({
+      res,
+      message: "Medicine forecasting settings updated",
+      data: await updateMedicineForecastSettings(
+        req.validated.params.medicineId,
+        req.validated.body,
+        req.user,
+        req.ip,
+      ),
     }),
 );
 

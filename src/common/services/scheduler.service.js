@@ -18,6 +18,10 @@ import {
 } from "../../DB/models/index.js";
 import { notifyOwner } from "./notification.service.js";
 import { sendDeadStockDigest } from "../../modules/whatsapp/whatsapp.service.js";
+import {
+  recoverStaleForecasts,
+  runScheduledForecastRefresh,
+} from "../../modules/inventory/forecasting.service.js";
 
 export const SUBSCRIPTION_REMINDER_INTERVALS = [10, 5, 1];
 const WORKER_ID = `${os.hostname()}:${process.pid}`;
@@ -218,6 +222,22 @@ export const runScheduledChecks = async () => {
         () => {},
       );
     }
+  }
+
+  // Always recover any stale forecasts from failed/interrupted post-transaction runs
+  await recoverStaleForecasts().catch((e) =>
+    console.error("Stale forecast recovery failed:", e.message),
+  );
+
+  // Full periodic forecast recalculation every 6 hours (cluster-locked)
+  const forecastLocked = await acquireSchedulerLock(
+    "forecast_6h_refresh",
+    5.5 * 60 * 60 * 1000,
+  );
+  if (forecastLocked) {
+    await runScheduledForecastRefresh().catch((e) =>
+      console.error("Scheduled 6h forecast refresh failed:", e.message),
+    );
   }
 };
 

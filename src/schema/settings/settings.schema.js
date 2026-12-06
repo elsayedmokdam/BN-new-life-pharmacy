@@ -130,6 +130,43 @@ export const updateBusinessSettingsSchema = (lang) =>
     headers: f.header(),
   });
 
+const forecastingSettingsSchema = z
+  .strictObject({
+    analysisPeriodDays: z.coerce.number().int().min(30).max(180).optional(),
+    approachingLowDays: z.coerce.number().int().min(3).max(365).optional(),
+    warningDays: z.coerce.number().int().min(2).max(364).optional(),
+    criticalDays: z.coerce.number().int().min(1).max(363).optional(),
+    defaultLeadTimeDays: z
+      .union([z.coerce.number().int().min(0).max(180), z.null()])
+      .optional(),
+    defaultSafetyStockDays: z.coerce.number().int().min(0).max(180).optional(),
+    defaultReorderCoverageDays: z.coerce
+      .number()
+      .int()
+      .min(7)
+      .max(365)
+      .optional(),
+  })
+  .superRefine((fCfg, ctx) => {
+    const crit = fCfg.criticalDays ?? 6;
+    const warn = fCfg.warningDays ?? 14;
+    const appr = fCfg.approachingLowDays ?? 30;
+    if (
+      (fCfg.criticalDays !== undefined ||
+        fCfg.warningDays !== undefined ||
+        fCfg.approachingLowDays !== undefined) &&
+      !(crit < warn && warn < appr)
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["criticalDays"],
+        message:
+          "Coverage thresholds must satisfy: Critical < Warning < Approaching Low",
+      });
+    }
+  })
+  .optional();
+
 export const updateInventorySettingsSchema = (lang) =>
   z.object({
     body: z.strictObject({
@@ -143,6 +180,7 @@ export const updateInventorySettingsSchema = (lang) =>
       posNearExpiryAlertDays: z.coerce.number().int().min(1).max(365).optional(),
       defaultMaxDiscountBps: f.rateBps(lang).optional(),
       allowAnonymousReturns: z.boolean().optional(),
+      forecasting: forecastingSettingsSchema,
     }),
     headers: f.header(),
   });

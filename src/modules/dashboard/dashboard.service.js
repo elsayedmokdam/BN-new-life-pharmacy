@@ -35,6 +35,10 @@ import {
   getExpiryAlerts,
   getLowStockAlerts,
 } from "../inventory/inventory.service.js";
+import {
+  getForecastSummary,
+  listForecasts,
+} from "../inventory/forecasting.service.js";
 import { getTenantSettings } from "../settings/settings.service.js";
 import { serializeActiveShift } from "../shift/shift.serializer.js";
 
@@ -136,6 +140,8 @@ export const ownerDashboard = async (query, user) => {
     topSelling,
     leastSelling,
     lowStock,
+    forecastSummary,
+    urgentForecasts,
     expiry,
     deadStock,
     recentDiscrepancies,
@@ -235,6 +241,11 @@ export const ownerDashboard = async (query, user) => {
       { $limit: 8 },
     ]),
     getLowStockAlerts({ branchId: query.branchId }, user),
+    getForecastSummary({ branchId: query.branchId }, user),
+    listForecasts(
+      { branchId: query.branchId, alertsOnly: "true", limit: "8", sortBy: "urgency" },
+      user,
+    ),
     getExpiryAlerts({ branchId: query.branchId, days: 90 }, user),
     getDeadStockReport(
       { branchId: query.branchId, days: settings.slowStockDays, limit: "10" },
@@ -320,8 +331,23 @@ export const ownerDashboard = async (query, user) => {
     analytics: {
       topSelling,
       leastSelling,
-      lowStockCount: lowStock.length,
+      lowStockCount: forecastSummary?.counts?.totalAlerts ?? lowStock.length,
       lowStockItems: lowStock.slice(0, 10),
+      predictiveAlerts: {
+        counts: forecastSummary?.counts ?? {
+          outOfStock: 0,
+          critical: 0,
+          warning: 0,
+          approachingLow: 0,
+          normal: 0,
+          totalAlerts: 0,
+          insufficientData: 0,
+          noDemand: 0,
+          needsReorder: 0,
+        },
+        lastCalculatedAt: forecastSummary?.lastCalculatedAt ?? null,
+        urgentItems: urgentForecasts?.data ?? [],
+      },
       expiryCounts: expiry.counts,
       deadStockCount: deadStock.meta.total,
       deadStockFrozenCapitalMinor: deadStock.totalFrozenCapitalMinor,

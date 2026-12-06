@@ -224,6 +224,20 @@ export const StockStatusEnum = {
   OUT_OF_STOCK: "out_of_stock",
 };
 
+export const ForecastAlertLevelEnum = {
+  NORMAL: "normal",
+  APPROACHING_LOW: "approaching_low",
+  WARNING: "warning",
+  CRITICAL: "critical",
+  OUT_OF_STOCK: "out_of_stock",
+};
+
+export const ForecastDataQualityEnum = {
+  SUFFICIENT: "sufficient",
+  INSUFFICIENT_DATA: "insufficient_data",
+  NO_DEMAND: "no_demand",
+};
+
 export const BatchStatusEnum = {
   ACTIVE: "active",
   DEPLETED: "depleted",

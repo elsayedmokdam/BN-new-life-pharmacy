@@ -86,7 +86,7 @@ const settingSchema = new mongoose.Schema(
       validate: Number.isInteger,
     },
 
-    // Inventory Settings
+    // Inventory Settings (defaultMinStockThreshold retained for backward compatibility; predictive forecasting is the active source of truth)
     defaultMinStockThreshold: { type: Number, default: 10, min: 0, validate: Number.isInteger },
     slowStockDays: { type: Number, default: 60, min: 7, max: 365, validate: Number.isInteger },
     expiryAlertDays: { type: [Number], default: [30, 60, 90] },
@@ -96,6 +96,67 @@ const settingSchema = new mongoose.Schema(
       min: 1,
       max: 365,
       validate: Number.isInteger,
+    },
+    forecasting: {
+      type: new mongoose.Schema(
+        {
+          analysisPeriodDays: {
+            type: Number,
+            default: 90,
+            min: 30,
+            max: 180,
+            validate: Number.isInteger,
+          },
+          approachingLowDays: {
+            type: Number,
+            default: 30,
+            min: 3,
+            max: 365,
+            validate: Number.isInteger,
+          },
+          warningDays: {
+            type: Number,
+            default: 14,
+            min: 2,
+            max: 364,
+            validate: Number.isInteger,
+          },
+          criticalDays: {
+            type: Number,
+            default: 6,
+            min: 1,
+            max: 363,
+            validate: Number.isInteger,
+          },
+          weights: {
+            type: [Number],
+            default: () => [0.5, 0.3, 0.2],
+          },
+          defaultLeadTimeDays: {
+            type: Number,
+            default: null,
+            min: 0,
+            max: 180,
+            validate: (v) => v === null || v === undefined || Number.isInteger(v),
+          },
+          defaultSafetyStockDays: {
+            type: Number,
+            default: 7,
+            min: 0,
+            max: 180,
+            validate: Number.isInteger,
+          },
+          defaultReorderCoverageDays: {
+            type: Number,
+            default: 30,
+            min: 7,
+            max: 365,
+            validate: Number.isInteger,
+          },
+        },
+        { _id: false },
+      ),
+      default: () => ({}),
     },
     costPolicy: {
       type: String,
