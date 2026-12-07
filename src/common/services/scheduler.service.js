@@ -17,7 +17,10 @@ import {
   SubscriptionModel,
 } from "../../DB/models/index.js";
 import { notifyOwner } from "./notification.service.js";
-import { sendDeadStockDigest } from "../../modules/whatsapp/whatsapp.service.js";
+import {
+  dispatchPlatformSubscriptionWhatsappAlert,
+  sendDeadStockDigest,
+} from "../../modules/whatsapp/whatsapp.service.js";
 import {
   recoverStaleForecasts,
   runScheduledForecastRefresh,
@@ -212,6 +215,16 @@ export const checkSubscriptionExpirations = async (now = new Date()) => {
       entityType: "subscription",
       entityId: sub._id,
     });
+    // Platform-level subscription expiration alert (explicitly uses platform WhatsApp channel)
+    await dispatchPlatformSubscriptionWhatsappAlert({
+      ownerId: sub.ownerId,
+      pharmacyName,
+      planName,
+      expirationDate: expDateStr,
+      remainingDays,
+      isExpired: isExpiredNow,
+      alertKey,
+    }).catch(() => {});
     sent += 1;
   }
 

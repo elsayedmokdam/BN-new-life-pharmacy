@@ -57,7 +57,17 @@ export const createApp = () => {
     app.use(morgan(NODE_ENV === "production" ? "combined" : "dev"));
   }
   app.use(generateRateLimiter({ ttl: 5, limit: 1500 }));
-  app.use(express.json({ limit: "2mb" }));
+  app.use(
+    express.json({
+      limit: "2mb",
+      verify: (req, _res, buf) => {
+        // Preserve raw request bytes for cryptographic Meta Webhook HMAC-SHA256 verification
+        if (buf?.length) {
+          req.rawBody = buf;
+        }
+      },
+    }),
+  );
   app.use(express.urlencoded({ extended: true, limit: "2mb" }));
 
   app.get("/", (req, res) =>

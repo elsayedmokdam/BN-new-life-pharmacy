@@ -80,6 +80,10 @@ import {
   refreshStockSummary,
 } from "../accounting/fefo.service.js";
 import { scheduleForecastRecalculation } from "../inventory/forecasting.service.js";
+import {
+  dispatchDeliveryWhatsappNotification,
+  dispatchSalesInvoiceWhatsappNotification,
+} from "../whatsapp/whatsapp.service.js";
 import { identifyMedicineByBarcode } from "../medicine/medicine.service.js";
 import { parseScannedBarcode } from "../medicine/barcode.parser.js";
 import { buildBarcodeMatchClause } from "../medicine/barcodeSearch.service.js";
@@ -1100,7 +1104,37 @@ export const createSale = async (input, user, ip) => {
     })),
   });
 
-  return { sale: await getSale(createdId, user), duplicate: false };
+  const savedSale = await getSale(createdId, user);
+
+  // Non-blocking tenant-isolated WhatsApp customer confirmation (never rolls back sale)
+  setImmediate(async () => {
+    try {
+      const custId = savedSale?.customerId?._id ?? savedSale?.customerId ?? null;
+      const customerDoc = custId
+        ? await CustomerModel.findOne({ _id: custId, ownerId: user.ownerId })
+            .select("_id name phone whatsappOptOut")
+            .lean()
+        : null;
+      if (savedSale?.invoiceType === SaleInvoiceTypeEnum.DELIVERY) {
+        await dispatchDeliveryWhatsappNotification({
+          ownerId: user.ownerId,
+          sale: savedSale,
+          customer: customerDoc,
+          deliveryStatus: savedSale.deliveryStatus || DeliveryStatusEnum.PREPARING,
+        });
+      } else if (customerDoc) {
+        await dispatchSalesInvoiceWhatsappNotification({
+          ownerId: user.ownerId,
+          sale: savedSale,
+          customer: customerDoc,
+        });
+      }
+    } catch {
+      /* non-blocking */
+    }
+  });
+
+  return { sale: savedSale, duplicate: false };
 };
 
 export const listSales = async (query, user) => {

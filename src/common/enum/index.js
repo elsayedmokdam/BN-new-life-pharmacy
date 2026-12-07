@@ -779,7 +779,41 @@ export const ActivityActionEnum = {
   SERVICE_REQUEST_UPDATED: "service_request_updated",
   SERVICE_REQUEST_CANCELLED: "service_request_cancelled",
   SERVICE_REQUEST_LEAD_LINKED: "service_request_lead_linked",
+  WHATSAPP_CONNECTED: "whatsapp_connected",
+  WHATSAPP_RECONNECTED: "whatsapp_reconnected",
+  WHATSAPP_DISCONNECTED: "whatsapp_disconnected",
+  WHATSAPP_CONNECTION_FAILED: "whatsapp_connection_failed",
+  WHATSAPP_TEMPLATES_UPDATED: "whatsapp_templates_updated",
   SETTINGS_UPDATED: "settings_updated",
+};
+
+export const WhatsappConnectionStatusEnum = {
+  DISCONNECTED: "disconnected",
+  PENDING: "pending",
+  CONNECTED: "connected",
+  TOKEN_EXPIRED: "token_expired",
+  ERROR: "error",
+};
+
+export const WhatsappMessageStatusEnum = {
+  QUEUED: "queued",
+  SENT: "sent",
+  DELIVERED: "delivered",
+  READ: "read",
+  FAILED: "failed",
+  RECEIVED: "received",
+};
+
+export const WhatsappEventTypeEnum = {
+  SALES_INVOICE_CONFIRMATION: "sales_invoice_confirmation",
+  DELIVERY_ORDER_CREATED: "delivery_order_created",
+  DELIVERY_STATUS_UPDATE: "delivery_status_update",
+  PENDING_DELIVERY_UPDATE: "pending_delivery_update",
+  CUSTOMER_NOTIFICATION: "customer_notification",
+  DEAD_STOCK_DIGEST: "dead_stock_digest",
+  SUBSCRIPTION_ALERT: "subscription_alert",
+  TEST_MESSAGE: "test_message",
+  INBOUND_MESSAGE: "inbound_message",
 };
 
 // Financial Reports

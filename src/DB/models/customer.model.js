@@ -66,6 +66,12 @@ const customerSchema = new mongoose.Schema(
       default: "active",
       required: true,
     },
+    // WhatsApp Business Policy consent & 24h Customer Service Window tracking
+    whatsappOptIn: { type: Boolean, default: false },
+    whatsappOptInAt: { type: Date, default: null },
+    whatsappOptOut: { type: Boolean, default: false },
+    whatsappOptOutAt: { type: Date, default: null },
+    lastWhatsappInboundAt: { type: Date, default: null },
     createdBy: { type: mongoose.Schema.Types.ObjectId, ref: "users" },
     updatedBy: { type: mongoose.Schema.Types.ObjectId, ref: "users" },
   },

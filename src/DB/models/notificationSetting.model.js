@@ -31,6 +31,8 @@ const notificationSettingSchema = new mongoose.Schema(
     whatsappDeadStockEnabled: { type: Boolean, default: true },
     whatsappInventoryAlertsEnabled: { type: Boolean, default: true },
     whatsappSubscriptionAlertsEnabled: { type: Boolean, default: true },
+    whatsappSalesConfirmationsEnabled: { type: Boolean, default: false },
+    whatsappDeliveryUpdatesEnabled: { type: Boolean, default: false },
     lastWhatsappDeadStockSentAt: Date,
   },
   {

@@ -87,11 +87,19 @@ export const OCR_PROVIDER = process.env.OCR_PROVIDER ?? "gemini";
 export const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
 export const GEMINI_MODEL = process.env.GEMINI_MODEL ?? "gemini-3.8-flash";
 
-// WhatsApp Business API
+// WhatsApp Business Cloud API (Platform-level + Meta Embedded Signup & Webhooks)
 export const WHATSAPP_PROVIDER = process.env.WHATSAPP_PROVIDER ?? "meta";
 export const WHATSAPP_API_TOKEN = process.env.WHATSAPP_API_TOKEN;
 export const WHATSAPP_PHONE_NUMBER_ID = process.env.WHATSAPP_PHONE_NUMBER_ID;
 export const WHATSAPP_API_VERSION = process.env.WHATSAPP_API_VERSION ?? "v21.0";
+export const WHATSAPP_APP_ID = process.env.WHATSAPP_APP_ID ?? "";
+export const WHATSAPP_APP_SECRET = process.env.WHATSAPP_APP_SECRET ?? "";
+export const WHATSAPP_EMBEDDED_SIGNUP_CONFIG_ID =
+  process.env.WHATSAPP_EMBEDDED_SIGNUP_CONFIG_ID ?? "";
+export const WHATSAPP_WEBHOOK_VERIFY_TOKEN =
+  process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN ?? "";
+export const WHATSAPP_ENCRYPTION_KEY =
+  process.env.WHATSAPP_ENCRYPTION_KEY ?? "";
 
 // Background Scheduler
 export const SCHEDULER_ENABLED = bool(

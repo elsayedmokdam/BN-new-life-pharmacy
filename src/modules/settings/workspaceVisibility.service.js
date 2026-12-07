@@ -38,6 +38,7 @@ export const WORKSPACE_NAV_CATALOG = [
   { key: "reports", category: "analytics", requiredFeature: null },
   { key: "branches", category: "management", requiredFeature: null },
   { key: "staff", category: "management", requiredFeature: null },
+  { key: "whatsappIntegration", category: "management", requiredFeature: null },
   { key: "auditLogs", category: "management", requiredFeature: null },
   { key: "platformServices", category: "services", requiredFeature: null },
   { key: "myServiceRequests", category: "services", requiredFeature: null },
