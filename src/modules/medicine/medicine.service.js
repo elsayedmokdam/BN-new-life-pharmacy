@@ -58,6 +58,10 @@ import {
   parseCatalogImportBuffer,
 } from "./catalog.importer.js";
 import { lookupExternalBarcodeSuggestions } from "./externalBarcode.provider.js";
+import {
+  CATALOG_SYNC_SOURCES,
+  syncBarcodesForInvoiceSafe,
+} from "../catalog/barcodeSync.service.js";
 
 const ACTIVE_BARCODE_FILTER = { isActive: { $ne: false } };
 
@@ -923,7 +927,19 @@ export const createMedicine = async (input, user, ip) => {
     throw e;
   }
 
-  return getMedicine(created._id, user);
+  const savedMed = await getMedicine(created._id, user);
+  const medBarcodes = [
+    normalizedBarcode,
+    ...parsedAlts.map((p) => p.barcode),
+  ].filter(Boolean);
+  if (medBarcodes.length > 0) {
+    await syncBarcodesForInvoiceSafe({
+      source: CATALOG_SYNC_SOURCES.MANUAL,
+      entries: medBarcodes.map((b) => ({ barcode: b, medicine: savedMed })),
+    });
+  }
+
+  return savedMed;
 };
 
 export const updateMedicine = async (id, patch, user, ip) => {
@@ -1061,7 +1077,14 @@ export const updateMedicine = async (id, patch, user, ip) => {
     newValues: patch,
     ip,
   });
-  return getMedicine(id, user);
+  const updatedMed = await getMedicine(id, user);
+  if (medFields.barcode) {
+    await syncBarcodesForInvoiceSafe({
+      source: CATALOG_SYNC_SOURCES.MANUAL,
+      entries: [{ barcode: medFields.barcode, medicine: updatedMed }],
+    });
+  }
+  return updatedMed;
 };
 
 export const archiveMedicine = async (id, status, user, ip) => {
@@ -1158,7 +1181,12 @@ export const addAlternativeBarcode = async (id, input, user, ip) => {
     },
     ip,
   });
-  return getMedicine(id, user);
+  const updatedMed = await getMedicine(id, user);
+  await syncBarcodesForInvoiceSafe({
+    source: CATALOG_SYNC_SOURCES.MANUAL,
+    entries: [{ barcode: parsed.barcode, medicine: updatedMed }],
+  });
+  return updatedMed;
 };
 
 export const updateMedicineBarcode = async (

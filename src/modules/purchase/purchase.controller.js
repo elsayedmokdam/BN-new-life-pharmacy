@@ -90,6 +90,7 @@ router.post(
 router.post(
   "/returns",
   subscriptionGuard({ write: true }),
+  requirePermission("canCreatePurchaseReturns"),
   validation(createPurchaseReturnSchema),
   async (req, res) =>
     successResponse({
@@ -103,7 +104,7 @@ router.post(
 router.post(
   "/returns/:id/approve",
   subscriptionGuard({ write: true }),
-  requirePermission("canApprovePurchases"),
+  requirePermission("canApprovePurchaseReturns"),
   validation(purchaseReturnIdSchema),
   async (req, res) =>
     successResponse({
@@ -116,7 +117,7 @@ router.post(
 router.post(
   "/returns/:id/reject",
   subscriptionGuard({ write: true }),
-  requirePermission("canApprovePurchases"),
+  requirePermission("canApprovePurchaseReturns"),
   validation(rejectPurchaseReturnSchema),
   async (req, res) =>
     successResponse({
@@ -131,11 +132,14 @@ router.post(
     }),
 );
 
-router.get("/supplier-credits", async (req, res) =>
-  successResponse({
-    res,
-    data: await listSupplierCredits(req.query, req.user),
-  }),
+router.get(
+  "/supplier-credits",
+  requirePermission("canViewSupplierCredits"),
+  async (req, res) =>
+    successResponse({
+      res,
+      data: await listSupplierCredits(req.query, req.user),
+    }),
 );
 
 router.get("/:id/pdf", validation(purchaseIdSchema), async (req, res) => {

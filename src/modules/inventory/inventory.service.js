@@ -218,7 +218,13 @@ export const searchCrossBranchAvailability = async (query, user) => {
   const branchIds = activeBranches.map((b) => b._id);
 
   const [meds, stocks, expiredAgg] = await Promise.all([
-    MedicineModel.find({ _id: { $in: medicineIds } })
+    MedicineModel.find({
+      _id: { $in: medicineIds },
+      $or: [
+        { scope: "global", ownerId: null },
+        { scope: "tenant", ownerId: user.ownerId },
+      ],
+    })
       .select(
         "brandName brandNameAr genericName barcode concentration dosageForm defaultSellingPriceMinor",
       )
@@ -698,7 +704,7 @@ export const createStockAdjustment = async (input, user, ip) => {
         return doc;
       });
       if (movements.length) {
-        await StockMovementModel.create(movements, { session });
+        await StockMovementModel.create(movements, { session, ordered: true });
       }
     }
 
@@ -927,7 +933,7 @@ export const removeStockFromBranch = async (input, user, ip) => {
       return doc;
     });
     if (movements.length) {
-      await StockMovementModel.create(movements, { session });
+      await StockMovementModel.create(movements, { session, ordered: true });
     }
 
     await logActivity({
@@ -1221,10 +1227,18 @@ export const getExpiryAlerts = async (query, user) => {
     status: { $in: [BatchStatusEnum.ACTIVE, BatchStatusEnum.EXPIRED] },
     expiryDate: { $lte: horizon },
   };
-  if (query.branchId) filter.branchId = toObjectId(query.branchId);
+  const branchScope = allowedBranchFilter(user, query.branchId);
+  if (branchScope) {
+    filter.branchId =
+      typeof branchScope === "object" && Array.isArray(branchScope.$in)
+        ? { $in: branchScope.$in.map((id) => toObjectId(id)) }
+        : toObjectId(branchScope);
+  }
 
+  const maxLimit = Math.min(Math.max(Number(query.limit) || 500, 1), 1000);
   const batches = await StockBatchModel.find(filter)
     .sort({ expiryDate: 1 })
+    .limit(maxLimit)
     .populate("branchId", "name")
     .populate("medicineId", "brandName genericName barcode")
     .populate("supplierId", "name")
@@ -1232,7 +1246,7 @@ export const getExpiryAlerts = async (query, user) => {
 
   const buckets = { expired: [], within30Days: [], within60Days: [], within90Days: [], later: [] };
   for (const b of batches) {
-    const row = serializeBatchRow(b, RoleEnum.OWNER);
+    const row = serializeBatchRow(b, user.role);
     const daysLeft = Math.floor(
       (new Date(b.expiryDate).getTime() - todayStart.getTime()) / 86_400_000,
     );

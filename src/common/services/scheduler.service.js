@@ -231,59 +231,73 @@ export const checkSubscriptionExpirations = async (now = new Date()) => {
   return { sent };
 };
 
+let hourlyRunning = false;
+
 export const runScheduledChecks = async () => {
-  const locked = await acquireSchedulerLock("hourly_subscriptions", 50 * 60 * 1000);
-  if (!locked) return;
+  if (hourlyRunning) return;
+  hourlyRunning = true;
+  try {
+    const locked = await acquireSchedulerLock("hourly_subscriptions", 50 * 60 * 1000);
+    if (!locked) return;
 
-  await checkSubscriptionExpirations(new Date());
+    await checkSubscriptionExpirations(new Date()).catch((e) =>
+      console.error("Subscription expiration check failed:", e.message),
+    );
 
-  // Scheduled WhatsApp dead-stock digests
-  const waSettings = await NotificationSettingModel.find({
-    whatsappEnabled: true,
-    whatsappDeadStockEnabled: true,
-    whatsappPhone: { $exists: true, $ne: "" },
-  }).lean();
+    // Scheduled WhatsApp dead-stock digests
+    try {
+      const waSettings = await NotificationSettingModel.find({
+        whatsappEnabled: true,
+        whatsappDeadStockEnabled: true,
+        whatsappPhone: { $exists: true, $ne: "" },
+      }).lean();
 
-  for (const ns of waSettings) {
-    const minGapMs =
-      ns.whatsappFrequency === WhatsappFrequencyEnum.DAILY
-        ? 23 * 3600_000
-        : 6.5 * 86_400_000;
-    const last = ns.lastWhatsappDeadStockSentAt
-      ? new Date(ns.lastWhatsappDeadStockSentAt).getTime()
-      : 0;
-    if (Date.now() - last >= minGapMs) {
-      await sendDeadStockDigest({ ownerId: ns.ownerId, _id: ns.ownerId }).catch(
-        () => {},
+      for (const ns of waSettings) {
+        const minGapMs =
+          ns.whatsappFrequency === WhatsappFrequencyEnum.DAILY
+            ? 23 * 3600_000
+            : 6.5 * 86_400_000;
+        const last = ns.lastWhatsappDeadStockSentAt
+          ? new Date(ns.lastWhatsappDeadStockSentAt).getTime()
+          : 0;
+        if (Date.now() - last >= minGapMs) {
+          await sendDeadStockDigest({ ownerId: ns.ownerId, _id: ns.ownerId }).catch(
+            () => {},
+          );
+        }
+      }
+    } catch (e) {
+      console.error("Scheduled WhatsApp dead-stock digest failed:", e.message);
+    }
+
+    // Always recover any stale forecasts from failed/interrupted post-transaction runs
+    await recoverStaleForecasts().catch((e) =>
+      console.error("Stale forecast recovery failed:", e.message),
+    );
+
+    // Full periodic forecast recalculation every 6 hours (cluster-locked)
+    const forecastLocked = await acquireSchedulerLock(
+      "forecast_6h_refresh",
+      5.5 * 60 * 60 * 1000,
+    );
+    if (forecastLocked) {
+      await runScheduledForecastRefresh().catch((e) =>
+        console.error("Scheduled 6h forecast refresh failed:", e.message),
       );
     }
-  }
 
-  // Always recover any stale forecasts from failed/interrupted post-transaction runs
-  await recoverStaleForecasts().catch((e) =>
-    console.error("Stale forecast recovery failed:", e.message),
-  );
-
-  // Full periodic forecast recalculation every 6 hours (cluster-locked)
-  const forecastLocked = await acquireSchedulerLock(
-    "forecast_6h_refresh",
-    5.5 * 60 * 60 * 1000,
-  );
-  if (forecastLocked) {
-    await runScheduledForecastRefresh().catch((e) =>
-      console.error("Scheduled 6h forecast refresh failed:", e.message),
+    // Daily 30-day prescription image & sensitive identifying data retention purge (cluster-locked)
+    const rxPurgeLocked = await acquireSchedulerLock(
+      "prescription_retention_daily_purge",
+      23 * 60 * 60 * 1000,
     );
-  }
-
-  // Daily 30-day prescription image & sensitive identifying data retention purge (cluster-locked)
-  const rxPurgeLocked = await acquireSchedulerLock(
-    "prescription_retention_daily_purge",
-    23 * 60 * 60 * 1000,
-  );
-  if (rxPurgeLocked) {
-    await purgeExpiredPrescriptionImages(new Date()).catch((e) =>
-      console.error("Prescription retention purge failed:", e.message),
-    );
+    if (rxPurgeLocked) {
+      await purgeExpiredPrescriptionImages(new Date()).catch((e) =>
+        console.error("Prescription retention purge failed:", e.message),
+      );
+    }
+  } finally {
+    hourlyRunning = false;
   }
 };
 
@@ -336,4 +350,19 @@ export const startScheduler = () => {
     );
   }, 5 * 60 * 1000);
   fastTimer.unref();
+};
+
+export const stopScheduler = () => {
+  if (bootTimer) {
+    clearTimeout(bootTimer);
+    bootTimer = null;
+  }
+  if (hourlyTimer) {
+    clearInterval(hourlyTimer);
+    hourlyTimer = null;
+  }
+  if (fastTimer) {
+    clearInterval(fastTimer);
+    fastTimer = null;
+  }
 };

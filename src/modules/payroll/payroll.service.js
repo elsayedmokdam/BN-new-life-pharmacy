@@ -450,6 +450,15 @@ export const createEmployeeAdjustment = async (input, user, ip) => {
   }
 
   const emp = await assertTenantStaffMember(user.ownerId, input.employeeId);
+  if (input.branchId) {
+    const branchOk = await PharmacyModel.exists({
+      _id: input.branchId,
+      ownerId: user.ownerId,
+    });
+    if (!branchOk) {
+      throw NotFoundException({ message: "Branch not found" });
+    }
+  }
   const treatment =
     input.type === EmployeeAdjustmentTypeEnum.DEDUCTION
       ? input.deductionTreatment ?? DeductionTreatmentEnum.SALARY_OFFSET
@@ -593,19 +602,23 @@ export const approveEmployeeAdjustment = async (
         branchId,
         status: ShiftStatusEnum.OPEN,
       }).session(session);
-      if (openShift) {
-        await ShiftModel.updateOne(
-          { _id: openShift._id },
-          { $inc: { cashCollectionsTotalMinor: adj.amountMinor } },
-          { session },
-        );
+      if (!openShift) {
+        throw BadRequestException({
+          message:
+            "An active open shift is required on this branch to collect cash recovery",
+        });
       }
+      await ShiftModel.updateOne(
+        { _id: openShift._id },
+        { $inc: { cashCollectionsTotalMinor: adj.amountMinor } },
+        { session },
+      );
       await CashTransactionModel.create(
         [
           {
             ownerId: user.ownerId,
             branchId,
-            shiftId: openShift?._id ?? null,
+            shiftId: openShift._id,
             type: CashTransactionTypeEnum.EMPLOYEE_RECOVERY,
             direction: CashDirectionEnum.IN,
             paymentMethod: PaymentMethodEnum.CASH,

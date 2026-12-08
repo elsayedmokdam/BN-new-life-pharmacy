@@ -65,9 +65,11 @@ export const createSupportTicket = async (
 
   let savedFile = null;
   if (attachmentFile) {
-    savedFile = await savePrivateFile(attachmentFile, {
+    savedFile = await savePrivateFile({
+      file: attachmentFile,
       ownerId,
       category: FileCategoryEnum.SUPPORT_ATTACHMENT,
+      subDir: "support",
       uploadedBy: actor._id,
     });
   }
@@ -200,9 +202,11 @@ export const ownerReplyTicket = async (
 
   let savedFile = null;
   if (attachmentFile) {
-    savedFile = await savePrivateFile(attachmentFile, {
+    savedFile = await savePrivateFile({
+      file: attachmentFile,
       ownerId: actor.ownerId,
       category: FileCategoryEnum.SUPPORT_ATTACHMENT,
+      subDir: "support",
       uploadedBy: actor._id,
     });
   }
@@ -331,9 +335,11 @@ export const adminReplyTicket = async (
 
   let savedFile = null;
   if (attachmentFile) {
-    savedFile = await savePrivateFile(attachmentFile, {
+    savedFile = await savePrivateFile({
+      file: attachmentFile,
       ownerId: doc.ownerId,
       category: FileCategoryEnum.SUPPORT_ATTACHMENT,
+      subDir: "support",
       uploadedBy: actor._id,
     });
   }

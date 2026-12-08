@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import { ForbiddenException } from "../../common/exceptions/index.js";
 import {
   BranchStatusEnum,
   DiscrepancyStatusEnum,
@@ -388,9 +389,19 @@ export const staffDashboard = async (query, user) => {
     .sort({ name: 1 })
     .lean();
 
-  const activeBranchId = query.branchId
-    ? toObjectId(query.branchId)
-    : assignedBranches[0]?._id;
+  let activeBranchId = assignedBranches[0]?._id ?? null;
+  if (query.branchId) {
+    const requestedId = String(query.branchId);
+    const allowedMatch = assignedBranches.find(
+      (b) => String(b._id) === requestedId,
+    );
+    if (!allowedMatch) {
+      throw ForbiddenException({
+        message: "You do not have access to this branch",
+      });
+    }
+    activeBranchId = allowedMatch._id;
+  }
 
   let currentShift = null;
   let availableMedicinesCount = 0;

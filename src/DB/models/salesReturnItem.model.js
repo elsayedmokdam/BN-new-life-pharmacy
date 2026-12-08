@@ -27,9 +27,26 @@ const salesReturnItemSchema = new mongoose.Schema(
     medicineId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "medicines",
-      required: true,
+      default: null,
+    },
+    catalogRefId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "medicine_catalog",
+      default: null,
     },
     quantity: { type: Number, required: true, min: 1, validate: Number.isInteger },
+    restockedQuantity: {
+      type: Number,
+      default: null,
+      min: 0,
+      validate: (v) => v === null || v === undefined || Number.isInteger(v),
+    },
+    nonStockedReturnedQuantity: {
+      type: Number,
+      default: 0,
+      min: 0,
+      validate: Number.isInteger,
+    },
     returnUnit: {
       type: String,
       enum: Object.values(SaleUnitEnum),

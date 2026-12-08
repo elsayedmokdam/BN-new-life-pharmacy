@@ -12,6 +12,7 @@ import {
 import { logActivity } from "../../common/services/activity.service.js";
 import {
   FileModel,
+  PlatformServiceModel,
   PrescriptionScanModel,
   ServiceRequestModel,
   SupportTicketModel,
@@ -71,6 +72,15 @@ router.get("/:id", validation(idSchema), async (req, res) => {
           message: "Platform service media is only available to pharmacy owners",
         });
       }
+      const linkedPublished = await PlatformServiceModel.exists({
+        imageFileId: file._id,
+        isActive: true,
+        isPublished: true,
+        isArchived: false,
+      });
+      if (!linkedPublished) {
+        throw NotFoundException({ message: "Service image not found" });
+      }
     } else {
       if (String(file.ownerId) !== String(req.user.ownerId)) {
         throw ForbiddenException({ message: "Access to this file is denied" });
@@ -85,6 +95,21 @@ router.get("/:id", validation(idSchema), async (req, res) => {
         throw ForbiddenException({
           message: "Only the pharmacy owner can access this document",
         });
+      }
+      // Owners must never download attachments attached to Super Admin internal-only support notes
+      if (file.category === FileCategoryEnum.SUPPORT_ATTACHMENT) {
+        const visibleToOwner = await SupportTicketModel.exists({
+          ownerId: req.user.ownerId,
+          messages: {
+            $elemMatch: {
+              attachmentFileIds: file._id,
+              isInternal: { $ne: true },
+            },
+          },
+        });
+        if (!visibleToOwner) {
+          throw ForbiddenException({ message: "Access to this file is denied" });
+        }
       }
     }
   }
@@ -134,6 +159,9 @@ router.get("/:id", validation(idSchema), async (req, res) => {
 
   res.setHeader("Content-Type", file.mimeType);
   res.setHeader("X-Content-Type-Options", "nosniff");
+  if (file.mimeType === "application/pdf") {
+    res.setHeader("Content-Security-Policy", "sandbox");
+  }
   res.setHeader("Content-Disposition", "inline");
   res.setHeader(
     "Cache-Control",

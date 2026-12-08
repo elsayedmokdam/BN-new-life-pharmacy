@@ -31,7 +31,7 @@ const expenseSchema = new mongoose.Schema(
     paidFromDrawer: { type: Boolean, default: false },
     paymentMethod: {
       type: String,
-      enum: [PaymentMethodEnum.CASH],
+      enum: Object.values(PaymentMethodEnum),
       default: PaymentMethodEnum.CASH,
       required: true,
       immutable: true,

@@ -15,6 +15,10 @@ import {
   ShiftScheduleModel,
   UserModel,
 } from "../../DB/models/index.js";
+import {
+  allowedBranchFilter,
+  assertBranchAccess,
+} from "../../middleware/authorization.middleware.js";
 
 const WEEK_MINUTES = 7 * 1440;
 
@@ -123,7 +127,13 @@ export const listShiftSchedules = async (query, user) => {
     defaultSort: "createdAt:desc",
   });
   const filter = { ownerId: user.ownerId };
-  if (query.branchId) filter.branchId = toObjectId(query.branchId);
+  const branchScope = allowedBranchFilter(user, query.branchId);
+  if (branchScope) {
+    filter.branchId =
+      typeof branchScope === "object" && Array.isArray(branchScope.$in)
+        ? { $in: branchScope.$in.map(toObjectId) }
+        : toObjectId(branchScope);
+  }
   if (query.employeeId) filter.assignedEmployeeIds = toObjectId(query.employeeId);
   if (typeof query.isActive === "boolean") filter.isActive = query.isActive;
 
@@ -161,6 +171,7 @@ export const createShiftSchedule = async (input, user, ip) => {
     });
   }
 
+  await assertBranchAccess(user, input.branchId, { requireActive: true });
   const assignedEmployeeIds = await validateBranchAndEmployees(
     user.ownerId,
     input.branchId,
@@ -248,7 +259,18 @@ export const updateShiftSchedule = async (id, input, user, ip) => {
     throw NotFoundException({ message: "Shift schedule not found" });
   }
 
+  await assertBranchAccess(user, schedule.branchId);
   const nextBranchId = input.branchId ?? schedule.branchId;
+  if (input.branchId && String(input.branchId) !== String(schedule.branchId)) {
+    await assertBranchAccess(user, input.branchId, { requireActive: true });
+    const branchExists = await PharmacyModel.exists({
+      _id: input.branchId,
+      ownerId: user.ownerId,
+    });
+    if (!branchExists) {
+      throw NotFoundException({ message: "Branch not found" });
+    }
+  }
   const nextEmployees = input.assignedEmployeeIds
     ? await validateBranchAndEmployees(
         user.ownerId,

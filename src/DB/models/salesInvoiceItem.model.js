@@ -36,11 +36,36 @@ const salesInvoiceItemSchema = new mongoose.Schema(
     medicineId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "medicines",
-      required: true,
+      default: null,
+    },
+    catalogRefId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "medicine_catalog",
+      default: null,
     },
     medicineNameSnapshot: { type: String, required: true },
     quantity: { type: Number, required: true, min: 1, validate: Number.isInteger },
     returnedQuantity: {
+      type: Number,
+      default: 0,
+      min: 0,
+      validate: Number.isInteger,
+    },
+    returnedFromStockQuantity: {
+      type: Number,
+      default: 0,
+      min: 0,
+      validate: Number.isInteger,
+    },
+    // Owner-only out-of-stock / partial-stock fulfillment snapshots
+    soldWithoutStock: { type: Boolean, default: false },
+    fulfilledFromStockQuantity: {
+      type: Number,
+      default: null,
+      min: 0,
+      validate: (v) => v === null || v === undefined || Number.isInteger(v),
+    },
+    shortageQuantity: {
       type: Number,
       default: 0,
       min: 0,
@@ -62,6 +87,35 @@ const salesInvoiceItemSchema = new mongoose.Schema(
     // Owner-only COGS fields (NEVER exposed to Staff)
     unitCostMinor: { type: Number, required: true, min: 0, validate: Number.isInteger },
     lineCogsMinor: { type: Number, required: true, min: 0, validate: Number.isInteger },
+    fulfilledCogsMinor: {
+      type: Number,
+      default: null,
+      min: 0,
+      validate: (v) => v === null || v === undefined || Number.isInteger(v),
+    },
+    shortageUnitCostMinor: {
+      type: Number,
+      default: null,
+      min: 0,
+      validate: (v) => v === null || v === undefined || Number.isInteger(v),
+    },
+    shortageCogsMinor: {
+      type: Number,
+      default: 0,
+      min: 0,
+      validate: Number.isInteger,
+    },
+    shortageCostSource: {
+      type: String,
+      enum: [
+        "branch_wac",
+        "tenant_default_cost",
+        "medicine_default_cost",
+        "owner_entered",
+        null,
+      ],
+      default: null,
+    },
     batchAllocations: { type: [batchAllocationSchema], default: [] },
     // Optional barcode & package/strip unit traceability metadata (`quantity` above is ALWAYS in integer base units)
     saleUnit: {

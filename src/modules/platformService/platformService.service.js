@@ -132,7 +132,9 @@ export const listPublicLoginServices = async (query = {}) => {
     isArchived: false,
     displayPlacements: PlatformServicePlacementEnum.OWNER_LOGIN_PAGE,
   };
-  if (query.category) filter.category = query.category;
+  if (typeof query.category === "string" && query.category.trim()) {
+    filter.category = query.category.trim();
+  }
 
   const rows = await PlatformServiceModel.find(filter)
     .sort({ isFeatured: -1, sortOrder: 1, createdAt: -1 })
@@ -152,6 +154,7 @@ export const servePublicServiceImage = async (fileId, res) => {
     isActive: true,
     isPublished: true,
     isArchived: false,
+    displayPlacements: PlatformServicePlacementEnum.OWNER_LOGIN_PAGE,
   });
   if (!linkedPublished) {
     throw NotFoundException({ message: "Service image not found" });
@@ -283,7 +286,9 @@ export const listOwnerServices = async (query = {}) => {
     isPublished: true,
     isArchived: false,
   };
-  if (query.category) filter.category = query.category;
+  if (typeof query.category === "string" && query.category.trim()) {
+    filter.category = query.category.trim();
+  }
   if (query.placement) filter.displayPlacements = query.placement;
   if (query.search) {
     const rx = new RegExp(escapeRegex(query.search.trim()), "i");
@@ -695,7 +700,9 @@ export const adminListServices = async (query = {}) => {
   });
   const filter = {};
   if (query.includeArchived !== "true") filter.isArchived = false;
-  if (query.category) filter.category = query.category;
+  if (typeof query.category === "string" && query.category.trim()) {
+    filter.category = query.category.trim();
+  }
   if (query.isActive === "true") filter.isActive = true;
   if (query.isActive === "false") filter.isActive = false;
   if (query.isPublished === "true") filter.isPublished = true;

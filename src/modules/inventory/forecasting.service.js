@@ -755,9 +755,13 @@ export const listForecasts = async (query, user) => {
   const filter = { ownerId: toObjectId(user.ownerId) };
   const branchScope = allowedBranchFilter(user, query.branchId);
   if (branchScope) {
-    filter.branchId = Array.isArray(branchScope)
-      ? { $in: branchScope.map(toObjectId) }
-      : toObjectId(branchScope);
+    if (typeof branchScope === "object" && Array.isArray(branchScope.$in)) {
+      filter.branchId = { $in: branchScope.$in.map(toObjectId) };
+    } else if (Array.isArray(branchScope)) {
+      filter.branchId = { $in: branchScope.map(toObjectId) };
+    } else {
+      filter.branchId = toObjectId(branchScope);
+    }
   }
 
   if (query.alertLevel) {
@@ -844,9 +848,13 @@ export const getForecastSummary = async (query, user) => {
   const match = { ownerId: toObjectId(user.ownerId) };
   const branchScope = allowedBranchFilter(user, query.branchId);
   if (branchScope) {
-    match.branchId = Array.isArray(branchScope)
-      ? { $in: branchScope.map(toObjectId) }
-      : toObjectId(branchScope);
+    if (typeof branchScope === "object" && Array.isArray(branchScope.$in)) {
+      match.branchId = { $in: branchScope.$in.map(toObjectId) };
+    } else if (Array.isArray(branchScope)) {
+      match.branchId = { $in: branchScope.map(toObjectId) };
+    } else {
+      match.branchId = toObjectId(branchScope);
+    }
   }
 
   const [byAlert, byQuality, reorderAgg, latestDoc] = await Promise.all([

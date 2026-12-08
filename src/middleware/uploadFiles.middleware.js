@@ -176,5 +176,11 @@ export const savePrivateFile = async ({
   }
 };
 
-export const resolvePrivateFilePath = (fileDoc) =>
-  resolve(UPLOAD_DIR, fileDoc.subDir, fileDoc.storedName);
+export const resolvePrivateFilePath = (fileDoc) => {
+  const baseDir = resolve(UPLOAD_DIR);
+  const target = resolve(baseDir, String(fileDoc.subDir ?? ""), String(fileDoc.storedName ?? ""));
+  if (!target.startsWith(baseDir + "/") && !target.startsWith(baseDir + "\\")) {
+    throw BadRequestException({ message: "Invalid storage file path" });
+  }
+  return target;
+};

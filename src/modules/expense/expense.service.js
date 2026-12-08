@@ -338,13 +338,15 @@ export const updateExpense = async (id, patch, user, ip) => {
 };
 
 export const voidExpense = async (id, { reason }, user, ip) => {
-  const doc = await ExpenseModel.findOne({
+  const preDoc = await ExpenseModel.findOne({
     _id: id,
     ownerId: user.ownerId,
-    status: "active",
-  });
-  if (!doc) throw NotFoundException({ message: "Expense not found" });
-  if (doc.sourceType && doc.sourceType !== ExpenseSourceTypeEnum.MANUAL) {
+  }).lean();
+  if (!preDoc) throw NotFoundException({ message: "Expense not found" });
+  if (preDoc.status !== "active") {
+    throw ConflictException({ message: "Expense is already voided" });
+  }
+  if (preDoc.sourceType && preDoc.sourceType !== ExpenseSourceTypeEnum.MANUAL) {
     throw ConflictException({
       message:
         "System-generated payroll expenses cannot be voided here; use the payroll reversal workflow",
@@ -352,10 +354,20 @@ export const voidExpense = async (id, { reason }, user, ip) => {
   }
 
   await runInTransaction(async (session) => {
-    doc.status = "voided";
-    doc.voidReason = reason;
-    doc.updatedBy = user._id;
-    await doc.save({ session });
+    const doc = await ExpenseModel.findOneAndUpdate(
+      { _id: id, ownerId: user.ownerId, status: "active" },
+      {
+        $set: {
+          status: "voided",
+          voidReason: reason,
+          updatedBy: user._id,
+        },
+      },
+      { new: true, session },
+    ).lean();
+    if (!doc) {
+      throw ConflictException({ message: "Expense is already voided" });
+    }
 
     if (doc.shiftId) {
       const shift = await ShiftModel.findById(doc.shiftId).session(session);

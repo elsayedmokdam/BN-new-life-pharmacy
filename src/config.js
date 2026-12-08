@@ -115,14 +115,26 @@ export const SUPER_ADMIN_EMAIL =
 export const SUPER_ADMIN_PASSWORD =
   process.env.SUPER_ADMIN_PASSWORD ?? process.env.ADMIN_PASSWORD;
 
-/** Fails fast at start-up when required secrets are missing. */
+/** Fails fast at start-up when required secrets or production origins are missing. */
 export const assertConfig = () => {
   if (!SESSION_SECRET) {
     throw new Error("Missing required environment variable: SESSION_SECRET");
   }
-  if (NODE_ENV === "production" && SESSION_SECRET.length < 32) {
-    throw new Error(
-      "SESSION_SECRET must be at least 32 characters in production",
-    );
+  if (NODE_ENV === "production") {
+    if (SESSION_SECRET.length < 32) {
+      throw new Error(
+        "SESSION_SECRET must be at least 32 characters in production",
+      );
+    }
+    if (!process.env.CORS_ORIGINS || CORS_ORIGINS.length === 0) {
+      throw new Error(
+        "Missing required environment variable in production: CORS_ORIGINS",
+      );
+    }
+    if (CORS_ORIGINS.some((o) => /localhost|127\.0\.0\.1/i.test(o))) {
+      console.warn(
+        "[Config Warning] CORS_ORIGINS contains localhost in production; remove localhost before public launch.",
+      );
+    }
   }
 };

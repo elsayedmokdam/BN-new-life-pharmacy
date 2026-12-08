@@ -70,6 +70,29 @@ export const createApp = () => {
   );
   app.use(express.urlencoded({ extended: true, limit: "2mb" }));
 
+  // Defense-in-depth: reject MongoDB query operator injection ($-prefixed or bracketed [$op] keys) in req.query
+  const hasMongoOperatorKey = (val, depth = 0) => {
+    if (!val || typeof val !== "object" || depth > 5) return false;
+    for (const [k, v] of Object.entries(val)) {
+      if (k.startsWith("$") || k.includes("[$") || k.includes("\0")) return true;
+      if (v && typeof v === "object" && hasMongoOperatorKey(v, depth + 1)) {
+        return true;
+      }
+    }
+    return false;
+  };
+  app.use((req, res, next) => {
+    if (hasMongoOperatorKey(req.query)) {
+      return res.status(400).json({
+        message: "Invalid query parameters",
+        code: "INVALID_QUERY_OPERATOR",
+        status: 400,
+        requestId: req.requestId || undefined,
+      });
+    }
+    return next();
+  });
+
   app.get("/", (req, res) =>
     successResponse({ res, message: "Newlife Pharmacy API" }),
   );
@@ -103,7 +126,6 @@ export const createApp = () => {
       data: {
         ok,
         database: ok ? "connected" : "degraded",
-        uptimeSeconds: Math.round(process.uptime()),
         requestId: req.requestId,
         timestamp: new Date().toISOString(),
       },

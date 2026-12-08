@@ -141,6 +141,7 @@ const purchaseInvoiceItemSchema = new mongoose.Schema(
     },
     batchNumber: { type: String, required: true, trim: true, maxlength: 80 },
     expiryDate: { type: Date, required: true },
+    scannedBarcode: { type: String, trim: true, maxlength: 64, default: null },
     createdBatchId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "stock_batches",

@@ -27,6 +27,7 @@ import {
   toObjectId,
 } from "../../common/utils/index.js";
 import {
+  FileModel,
   MedicineModel,
   nextSequence,
   OcrJobModel,
@@ -50,6 +51,10 @@ import {
 } from "../accounting/costing.calc.js";
 import { computePurchaseItemDiscountRank } from "../accounting/medicineRank.calc.js";
 import { refreshStockSummary } from "../accounting/fefo.service.js";
+import {
+  CATALOG_SYNC_SOURCES,
+  syncBarcodesForInvoiceSafe,
+} from "../catalog/barcodeSync.service.js";
 import { scheduleForecastRecalculation } from "../inventory/forecasting.service.js";
 import { getTenantSettings } from "../settings/settings.service.js";
 
@@ -62,7 +67,9 @@ const validateAndComputeItems = async (items, ownerId) => {
       { scope: "tenant", ownerId },
     ],
   })
-    .select("_id brandName defaultSellingPriceMinor isStripBased stripsPerPack packagingType")
+    .select(
+      "_id brandName brandNameAr genericName activeIngredient concentration dosageForm manufacturer packageSize unitOfMeasurement barcode defaultSellingPriceMinor isStripBased stripsPerPack packagingType",
+    )
     .lean();
   if (meds.length !== medIds.length) {
     const foundSet = new Set(meds.map((m) => String(m._id)));
@@ -125,6 +132,7 @@ const validateAndComputeItems = async (items, ownerId) => {
     totalMinor += calc.lineNetTotalMinor;
     return {
       ...normalizedItem,
+      medSnapshot: med,
       expiryDateObj: combineDateTime(normalizedItem.expiryDate),
       ...calc,
       effectiveDiscountPctBps: rankInfo.discountPctBps,
@@ -222,6 +230,16 @@ export const createPurchase = async (input, user, ip) => {
   }).lean();
   if (!supplier) throw NotFoundException({ message: "Supplier not found" });
 
+  if (input.invoiceFileId) {
+    const ownedFile = await FileModel.exists({
+      _id: input.invoiceFileId,
+      ownerId: user.ownerId,
+    });
+    if (!ownedFile) {
+      throw NotFoundException({ message: "Invoice attachment file not found" });
+    }
+  }
+
   if (input.idempotencyKey) {
     const existing = await PurchaseInvoiceModel.findOne({
       createdBy: user._id,
@@ -305,6 +323,7 @@ export const createPurchase = async (input, user, ip) => {
         purchaseDiscountRank: item.purchaseDiscountRank ?? null,
         batchNumber: item.batchNumber,
         expiryDate: item.expiryDateObj,
+        ...(item.scannedBarcode ? { scannedBarcode: item.scannedBarcode } : {}),
       })),
       { session, ordered: true },
     );
@@ -351,6 +370,29 @@ export const createPurchase = async (input, user, ip) => {
     });
   }
 
+  // Non-blocking post-commit barcode sync with central Reference Medicine Catalog
+  const purchaseBarcodeEntries = [];
+  for (const item of computed) {
+    if (item.scannedBarcode) {
+      purchaseBarcodeEntries.push({
+        barcode: item.scannedBarcode,
+        medicine: item.medSnapshot,
+      });
+    }
+    if (item.medSnapshot?.barcode) {
+      purchaseBarcodeEntries.push({
+        barcode: item.medSnapshot.barcode,
+        medicine: item.medSnapshot,
+      });
+    }
+  }
+  if (purchaseBarcodeEntries.length > 0) {
+    await syncBarcodesForInvoiceSafe({
+      source: CATALOG_SYNC_SOURCES.INVOICE_PURCHASE,
+      entries: purchaseBarcodeEntries,
+    });
+  }
+
   return getPurchase(created._id, user);
 };
 
@@ -371,6 +413,7 @@ export const updatePurchase = async (id, patch, user, ip) => {
     });
   }
 
+  let updatedComputed = [];
   await runInTransaction(async (session) => {
     if (patch.supplierId) {
       const sup = await SupplierModel.findOne({
@@ -392,6 +435,7 @@ export const updatePurchase = async (id, patch, user, ip) => {
     if (patch.items) {
       const { computed, subtotalMinor, discountMinor, totalMinor } =
         await validateAndComputeItems(patch.items, user.ownerId);
+      updatedComputed = computed;
       inv.subtotalMinor = subtotalMinor;
       inv.discountMinor = discountMinor;
       inv.totalMinor = totalMinor;
@@ -434,6 +478,7 @@ export const updatePurchase = async (id, patch, user, ip) => {
           ...(item.pricingSource ? { pricingSource: item.pricingSource } : {}),
           batchNumber: item.batchNumber,
           expiryDate: item.expiryDateObj,
+          ...(item.scannedBarcode ? { scannedBarcode: item.scannedBarcode } : {}),
         })),
         { session, ordered: true },
       );
@@ -452,6 +497,30 @@ export const updatePurchase = async (id, patch, user, ip) => {
       session,
     });
   });
+
+  if (updatedComputed.length > 0) {
+    const updatedBarcodeEntries = [];
+    for (const item of updatedComputed) {
+      if (item.scannedBarcode) {
+        updatedBarcodeEntries.push({
+          barcode: item.scannedBarcode,
+          medicine: item.medSnapshot,
+        });
+      }
+      if (item.medSnapshot?.barcode) {
+        updatedBarcodeEntries.push({
+          barcode: item.medSnapshot.barcode,
+          medicine: item.medSnapshot,
+        });
+      }
+    }
+    if (updatedBarcodeEntries.length > 0) {
+      await syncBarcodesForInvoiceSafe({
+        source: CATALOG_SYNC_SOURCES.INVOICE_PURCHASE,
+        entries: updatedBarcodeEntries,
+      });
+    }
+  }
 
   return getPurchase(id, user);
 };
@@ -760,7 +829,8 @@ export const cancelPurchase = async (id, { reason }, user, ip) => {
   const settings = await getTenantSettings(user.ownerId);
 
   await runInTransaction(async (session) => {
-    const claimed = await PurchaseInvoiceModel.findOneAndUpdate(
+    // Return pre-update document (`new: false`) so status branching reflects the exact state claimed inside the tx
+    const prior = await PurchaseInvoiceModel.findOneAndUpdate(
       { _id: id, ownerId: user.ownerId, status: { $ne: PurchaseStatusEnum.CANCELLED } },
       {
         $set: {
@@ -770,12 +840,15 @@ export const cancelPurchase = async (id, { reason }, user, ip) => {
           cancelReason: reason,
         },
       },
-      { new: true, session },
+      { new: false, session },
     ).lean();
+    if (!prior) {
+      throw ConflictException({ message: "Purchase invoice is already cancelled" });
+    }
 
-    if (inv.status === PurchaseStatusEnum.APPROVED) {
+    if (prior.status === PurchaseStatusEnum.APPROVED) {
       const items = await PurchaseInvoiceItemModel.find({
-        purchaseInvoiceId: inv._id,
+        purchaseInvoiceId: prior._id,
       }).session(session);
       for (const item of items) {
         const stripsFactor = Math.max(1, item.stripsPerPackSnapshot ?? 1);
@@ -824,7 +897,7 @@ export const cancelPurchase = async (id, { reason }, user, ip) => {
               balanceBefore: before,
               balanceAfter: Math.max(0, before - totalQty),
               referenceType: "purchase_invoice",
-              referenceId: claimed._id,
+              referenceId: prior._id,
               reason: `Purchase cancelled: ${reason}`,
               performedBy: user._id,
             },
@@ -833,18 +906,18 @@ export const cancelPurchase = async (id, { reason }, user, ip) => {
         );
       }
 
-      if (inv.supplierId && inv.totalMinor > 0) {
+      if (prior.supplierId && prior.totalMinor > 0) {
         await appendSupplierLedgerEntry({
           session,
           ownerId: user.ownerId,
-          branchId: inv.branchId,
-          supplierId: inv.supplierId,
+          branchId: prior.branchId,
+          supplierId: prior.supplierId,
           type: SupplierLedgerTypeEnum.PURCHASE_CANCELLED,
-          deltaMinor: -inv.totalMinor,
+          deltaMinor: -prior.totalMinor,
           sourceType: "purchase_invoice",
-          sourceId: claimed._id,
-          referenceNumber: `${inv.invoiceNumber}-CANCEL`,
-          description: `Cancelled purchase ${inv.invoiceNumber}: ${reason}`,
+          sourceId: prior._id,
+          referenceNumber: `${prior.invoiceNumber}-CANCEL`,
+          description: `Cancelled purchase ${prior.invoiceNumber}: ${reason}`,
           occurredAt: new Date(),
           performedBy: user._id,
         });

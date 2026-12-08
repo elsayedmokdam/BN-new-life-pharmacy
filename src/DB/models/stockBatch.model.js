@@ -101,10 +101,12 @@ const stockBatchSchema = new mongoose.Schema(
   },
 );
 
-// FEFO allocation index
+// FEFO allocation indexes
+stockBatchSchema.index({ ownerId: 1, branchId: 1, medicineId: 1, status: 1, expiryDate: 1 });
 stockBatchSchema.index({ branchId: 1, medicineId: 1, expiryDate: 1 });
 stockBatchSchema.index({ ownerId: 1, expiryDate: 1, remainingQuantity: 1 });
 stockBatchSchema.index({ ownerId: 1, status: 1, remainingQuantity: 1, purchaseDiscountRank: 1 });
+stockBatchSchema.index({ ownerId: 1, createdAt: -1 });
 stockBatchSchema.index({ purchaseInvoiceId: 1 });
 
 export const StockBatchModel =

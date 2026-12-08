@@ -32,6 +32,7 @@ import {
   StockBatchModel,
   StockForecastModel,
   StockTransferModel,
+  SubscriptionModel,
   TenantMedicineSettingModel,
   UserModel,
 } from "../src/DB/models/index.js";
@@ -404,6 +405,17 @@ describe("Smart Inventory Forecasting & Predictive Stock Alerts", () => {
     let stockOps = [];
     const createdNotifications = [];
 
+    t.mock.method(SubscriptionModel, "findOne", () => ({
+      sort: () => ({
+        lean: async () => ({
+          ownerId,
+          status: "active",
+          expiresAt: new Date(Date.now() + 30 * 86_400_000),
+          planSnapshot: { features: { inventoryForecasting: true } },
+        }),
+      }),
+    }));
+
     t.mock.method(SettingModel, "findOne", () => ({
       session: () => ({
         lean: async () => ({
@@ -542,9 +554,15 @@ describe("Smart Inventory Forecasting & Predictive Stock Alerts", () => {
     assert.equal(batchMatch.status, "active");
     assert.ok(batchMatch.expiryDate.$gt instanceof Date);
 
-    // 4. Verify transfer pipeline counts ONLY approved incoming stock transfers
+    // 4. Verify transfer pipeline counts ONLY approved/in-transit/partially-received incoming stock transfers
     const transferMatch = capturedPipelines.transfers[0].$match;
-    assert.equal(transferMatch.status, TransferStatusEnum.APPROVED);
+    assert.deepEqual(transferMatch.status, {
+      $in: [
+        TransferStatusEnum.APPROVED,
+        TransferStatusEnum.IN_TRANSIT,
+        TransferStatusEnum.PARTIALLY_RECEIVED,
+      ],
+    });
     assert.equal(String(transferMatch.destinationBranchId), String(branchId));
 
     // 5. 10 strips / 2 strips/day = 5 days -> CRITICAL; stockStatus synced to LOW_STOCK
@@ -578,6 +596,16 @@ describe("Smart Inventory Forecasting & Predictive Stock Alerts", () => {
     const staleCalls = [];
     const errUpdates = [];
 
+    t.mock.method(SubscriptionModel, "findOne", () => ({
+      sort: () => ({
+        lean: async () => ({
+          ownerId,
+          status: "active",
+          expiresAt: new Date(Date.now() + 30 * 86_400_000),
+          planSnapshot: { features: { inventoryForecasting: true } },
+        }),
+      }),
+    }));
     t.mock.method(StockForecastModel, "bulkWrite", async (ops) => {
       staleCalls.push(ops);
       return { ok: 1 };

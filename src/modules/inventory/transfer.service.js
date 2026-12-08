@@ -555,10 +555,16 @@ export const dispatchTransfer = async (id, input = {}, user, ip) => {
     }).session(session);
     if (!transfer)
       throw NotFoundException({ message: "Stock transfer not found" });
-    assertStaffBranchOverlap(user, [
-      transfer.sourceBranchId,
-      transfer.destinationBranchId,
-    ]);
+    // Dispatch deducts physical stock from sourceBranchId — staff MUST be assigned to sourceBranchId
+    if (user.role === RoleEnum.STAFF) {
+      const assigned = (user.assignedBranchIds ?? []).map(String);
+      if (!assigned.includes(String(transfer.sourceBranchId))) {
+        throw ForbiddenException({
+          message:
+            "You must be assigned to the source branch to dispatch stock from it",
+        });
+      }
+    }
 
     // Idempotent replay protection
     if (
@@ -703,7 +709,7 @@ export const dispatchTransfer = async (id, input = {}, user, ip) => {
         return doc;
       });
       if (outMovements.length) {
-        await StockMovementModel.create(outMovements, { session });
+        await StockMovementModel.create(outMovements, { session, ordered: true });
       }
     }
 
@@ -997,7 +1003,7 @@ export const receiveTransfer = async (id, input, user, ip) => {
           return doc;
         });
         if (inMovements.length) {
-          await StockMovementModel.create(inMovements, { session });
+          await StockMovementModel.create(inMovements, { session, ordered: true });
         }
       }
 

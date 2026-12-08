@@ -39,6 +39,15 @@ import {
 } from "../medicine/packaging.util.js";
 import { normalizeReferenceText, parseEgDrugsRecords } from "./catalog.parser.js";
 import { validateScannerItemPricing } from "../accounting/costing.calc.js";
+import {
+  CATALOG_SYNC_SOURCES,
+  syncBarcodesForInvoiceSafe,
+} from "./barcodeSync.service.js";
+export {
+  CATALOG_SYNC_SOURCES,
+  syncBarcodeToReferenceCatalog,
+  syncBarcodesForInvoiceSafe,
+} from "./barcodeSync.service.js";
 
 const CHUNK_SIZE = 1000;
 
@@ -67,6 +76,9 @@ export const importReferenceCatalogDataset = async (
           update: {
             $set: {
               ...doc,
+              normalizedBarcode: doc.barcode || null,
+              verificationStatus: "verified",
+              dataCompleteness: "complete",
               importedAt,
             },
           },
@@ -221,6 +233,21 @@ export const lookupUnifiedBarcode = async (rawCode, user, { branchId } = {}) => 
       : enrichedCatalogMatches.length === 1
         ? "catalog_matched"
         : "not_found";
+
+  // Automatically register valid complete scanned barcodes that do not yet exist in `medicine_catalog`
+  // (non-blocking; keeps `status: "not_found"` on initial scan so review modal lets user enter details)
+  const resolvedCode = tenantIdentified.parsed?.barcode ?? parsed.barcode ?? null;
+  if (!foundInCatalog && resolvedCode && !parsed.errors?.length) {
+    await syncBarcodesForInvoiceSafe({
+      source: CATALOG_SYNC_SOURCES.INVOICE_PURCHASE,
+      entries: [
+        {
+          barcode: resolvedCode,
+          medicine: tenantIdentified.medicine ?? null,
+        },
+      ],
+    });
+  }
 
   return {
     status,
@@ -415,12 +442,17 @@ export const confirmAndLinkCatalogMedicine = async (input, user, ip) => {
   }
 
   // Helper: safely apply allowed master-data edits to an existing medicine record
+  // Staff without explicit `canEditMedicines: true` may link/attach barcodes but must NOT overwrite existing tenant medicine master fields
   const applyAllowedEditsToExisting = async (existingDoc) => {
+    const staffCanEdit =
+      user.role !== RoleEnum.STAFF ||
+      user.permissions?.canEditMedicines === true;
     const canEditMaster =
-      (isGlobal && existingDoc.scope === MedicineScopeEnum.GLOBAL) ||
-      (!isGlobal &&
-        existingDoc.scope === MedicineScopeEnum.TENANT &&
-        String(existingDoc.ownerId) === String(ownerId));
+      staffCanEdit &&
+      ((isGlobal && existingDoc.scope === MedicineScopeEnum.GLOBAL) ||
+        (!isGlobal &&
+          existingDoc.scope === MedicineScopeEnum.TENANT &&
+          String(existingDoc.ownerId) === String(ownerId)));
 
     if (canEditMaster) {
       // Check packaging change guardrail against existing stock/batches
@@ -580,11 +612,19 @@ export const confirmAndLinkCatalogMedicine = async (input, user, ip) => {
     });
     if (existing) {
       await applyAllowedEditsToExisting(existing);
+      const linkedMed = await getMedicine(existing._id, user);
+      const linkedBc = normalizedBarcode ?? existing.barcode ?? null;
+      if (linkedBc) {
+        await syncBarcodesForInvoiceSafe({
+          source: CATALOG_SYNC_SOURCES.INVOICE_PURCHASE,
+          entries: [{ barcode: linkedBc, medicine: linkedMed }],
+        });
+      }
       return {
         action: "linked",
         created: false,
-        linkedBarcode: normalizedBarcode ?? existing.barcode ?? null,
-        medicine: await getMedicine(existing._id, user),
+        linkedBarcode: linkedBc,
+        medicine: linkedMed,
       };
     }
   }
@@ -613,11 +653,19 @@ export const confirmAndLinkCatalogMedicine = async (input, user, ip) => {
 
     if (primaryHit) {
       await applyAllowedEditsToExisting(primaryHit);
+      const reusedMed = await getMedicine(primaryHit._id, user);
+      const reusedBc = normalizedBarcode ?? primaryHit.barcode ?? null;
+      if (reusedBc) {
+        await syncBarcodesForInvoiceSafe({
+          source: CATALOG_SYNC_SOURCES.INVOICE_PURCHASE,
+          entries: [{ barcode: reusedBc, medicine: reusedMed }],
+        });
+      }
       return {
         action: "existing_barcode_reused",
         created: false,
-        linkedBarcode: normalizedBarcode ?? primaryHit.barcode ?? null,
-        medicine: await getMedicine(primaryHit._id, user),
+        linkedBarcode: reusedBc,
+        medicine: reusedMed,
       };
     }
   }
@@ -757,10 +805,18 @@ export const confirmAndLinkCatalogMedicine = async (input, user, ip) => {
     throw e;
   }
 
+  const savedMedicine = await getMedicine(created._id, user);
+  if (normalizedBarcode) {
+    await syncBarcodesForInvoiceSafe({
+      source: CATALOG_SYNC_SOURCES.INVOICE_PURCHASE,
+      entries: [{ barcode: normalizedBarcode, medicine: savedMedicine }],
+    });
+  }
+
   return {
     action: "created",
     created: true,
     linkedBarcode: normalizedBarcode ?? null,
-    medicine: await getMedicine(created._id, user),
+    medicine: savedMedicine,
   };
 };

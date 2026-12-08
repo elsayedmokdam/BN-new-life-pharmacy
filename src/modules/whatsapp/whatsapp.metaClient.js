@@ -19,6 +19,29 @@ import {
 } from "../../config.js";
 
 const GRAPH_BASE = "https://graph.facebook.com";
+const META_FETCH_TIMEOUT_MS = 15_000;
+
+const fetchWithTimeout = async (fetchImpl, url, options = {}) => {
+  if (options.signal) {
+    return fetchImpl(url, options);
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), META_FETCH_TIMEOUT_MS);
+  try {
+    return await fetchImpl(url, { ...options, signal: controller.signal });
+  } catch (err) {
+    if (err?.name === "AbortError") {
+      throw new MetaWhatsAppApiError({
+        message: "Meta Graph API request timed out",
+        httpStatus: 504,
+        errorCode: "META_API_TIMEOUT",
+      });
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+};
 
 export class MetaWhatsAppApiError extends Error {
   constructor({
@@ -184,7 +207,7 @@ export const exchangeEmbeddedSignupCode = async ({
   }
 
   const url = `${GRAPH_BASE}/${cleanVersion}/oauth/access_token`;
-  const res = await fetchImpl(url, {
+  const res = await fetchWithTimeout(fetchImpl, url, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -238,7 +261,7 @@ export const inspectDebugTokenWabaIds = async ({
 
   const params = new URLSearchParams({ input_token: accessToken });
   const url = `${GRAPH_BASE}/${apiVersion}/debug_token?${params.toString()}`;
-  const res = await fetchImpl(url, {
+  const res = await fetchWithTimeout(fetchImpl, url, {
     method: "GET",
     headers: {
       Authorization: `Bearer ${cleanAppId}|${cleanAppSecret}`,
@@ -281,7 +304,7 @@ export const fetchWabaPhoneNumbers = async ({
 }) => {
   const fields = "id,display_phone_number,verified_name,quality_rating,status";
   const url = `${GRAPH_BASE}/${apiVersion}/${encodeURIComponent(wabaId)}/phone_numbers?fields=${fields}`;
-  const res = await fetchImpl(url, {
+  const res = await fetchWithTimeout(fetchImpl, url, {
     method: "GET",
     headers: { Authorization: `Bearer ${accessToken}` },
   });
@@ -303,7 +326,7 @@ export const fetchPhoneNumberDetails = async ({
 }) => {
   const fields = "id,display_phone_number,verified_name,quality_rating,status";
   const url = `${GRAPH_BASE}/${apiVersion}/${encodeURIComponent(phoneNumberId)}?fields=${fields}`;
-  const res = await fetchImpl(url, {
+  const res = await fetchWithTimeout(fetchImpl, url, {
     method: "GET",
     headers: { Authorization: `Bearer ${accessToken}` },
   });
@@ -324,7 +347,7 @@ export const fetchWabaTemplates = async ({
 }) => {
   const fields = "name,language,category,status";
   const url = `${GRAPH_BASE}/${apiVersion}/${encodeURIComponent(wabaId)}/message_templates?fields=${fields}&limit=100`;
-  const res = await fetchImpl(url, {
+  const res = await fetchWithTimeout(fetchImpl, url, {
     method: "GET",
     headers: { Authorization: `Bearer ${accessToken}` },
   });
@@ -345,7 +368,7 @@ export const subscribeAppToWaba = async ({
   fetchImpl = globalThis.fetch,
 }) => {
   const url = `${GRAPH_BASE}/${apiVersion}/${encodeURIComponent(wabaId)}/subscribed_apps`;
-  const res = await fetchImpl(url, {
+  const res = await fetchWithTimeout(fetchImpl, url, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${accessToken}`,
@@ -402,7 +425,7 @@ export const sendMetaCloudApiMessage = async ({
           },
         };
 
-  const res = await fetchImpl(url, {
+  const res = await fetchWithTimeout(fetchImpl, url, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${accessToken}`,

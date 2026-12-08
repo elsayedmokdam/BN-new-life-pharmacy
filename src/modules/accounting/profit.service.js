@@ -20,6 +20,7 @@ import {
   ExpenseModel,
   PharmacyStockModel,
   PurchaseInvoiceModel,
+  ReturnInspectionModel,
   SalesInvoiceModel,
   SalesReturnModel,
   StockAdjustmentModel,
@@ -169,6 +170,7 @@ export const computeFinancialSummary = async ({
   const [
     salesAgg,
     returnsAgg,
+    restockedInspectionsAgg,
     purchasesAgg,
     expensesAgg,
     lossAgg,
@@ -215,6 +217,25 @@ export const computeFinancialSummary = async ({
           restockedCogsMinor: { $sum: "$restockedCogsMinor" },
           returnLossCogsMinor: { $sum: "$lossCogsMinor" },
           returnsCount: { $sum: 1 },
+        },
+      },
+    ]),
+    // Quarantined returns (including failed deliveries) approved back to sellable stock after inspection
+    ReturnInspectionModel.aggregate([
+      {
+        $match: {
+          ownerId: oid,
+          ...branchMatch,
+          status: "restocked_sellable",
+          ...dateFilter("inspectedAt", fromDate, toDate),
+        },
+      },
+      {
+        $group: {
+          _id: null,
+          restockedCogsMinor: {
+            $sum: { $multiply: ["$quantity", "$unitCostMinor"] },
+          },
         },
       },
     ]),
@@ -292,18 +313,19 @@ export const computeFinancialSummary = async ({
         },
       },
     ]),
-    // Point-in-time Employee Outstanding Liabilities (approved unpaid bonuses - approved unpaid salary_offset deductions)
+    // Point-in-time Employee Outstanding Liabilities (grouped per employee so Employee B's deduction never cancels Employee A's bonus)
     EmployeeAdjustmentModel.aggregate([
       {
         $match: {
           ownerId: oid,
+          ...branchMatch,
           status: EmployeeAdjustmentStatusEnum.APPROVED,
           linkedPayrollPaymentId: null,
         },
       },
       {
         $group: {
-          _id: null,
+          _id: "$employeeId",
           bonusesMinor: {
             $sum: {
               $cond: [
@@ -332,6 +354,19 @@ export const computeFinancialSummary = async ({
               ],
             },
           },
+        },
+      },
+      {
+        $project: {
+          netLiabilityMinor: {
+            $max: [0, { $subtract: ["$bonusesMinor", "$deductionsMinor"] }],
+          },
+        },
+      },
+      {
+        $group: {
+          _id: null,
+          totalLiabilityMinor: { $sum: "$netLiabilityMinor" },
         },
       },
     ]),
@@ -435,15 +470,21 @@ export const computeFinancialSummary = async ({
     }
   }
 
-  const empLiab = employeeLiabAgg[0] ?? { bonusesMinor: 0, deductionsMinor: 0 };
-  const employeeOutstandingLiabilitiesMinor = Math.max(
-    0,
-    (empLiab.bonusesMinor ?? 0) - (empLiab.deductionsMinor ?? 0),
-  );
+  const employeeOutstandingLiabilitiesMinor =
+    employeeLiabAgg[0]?.totalLiabilityMinor ?? 0;
+
+  const baseReturns = returnsAgg[0] ?? {};
+  const inspectionRestockedCogs =
+    restockedInspectionsAgg[0]?.restockedCogsMinor ?? 0;
+  const combinedReturns = {
+    ...baseReturns,
+    restockedCogsMinor:
+      (baseReturns.restockedCogsMinor ?? 0) + inspectionRestockedCogs,
+  };
 
   return assembleProfitMetrics({
     sales: salesAgg[0],
-    returns: returnsAgg[0],
+    returns: combinedReturns,
     purchases: purchasesAgg[0],
     expensesByGroup,
     inventoryLossesMinor: lossAgg[0]?.adjustmentLossesMinor ?? 0,
@@ -477,6 +518,60 @@ export const computeInventoryValuation = async ({
         },
       },
       {
+        $lookup: {
+          from: "medicines",
+          localField: "medicineId",
+          foreignField: "_id",
+          pipeline: [
+            {
+              $project: {
+                isStripBased: 1,
+                stripsPerPack: 1,
+                defaultStripSellingPriceMinor: 1,
+              },
+            },
+          ],
+          as: "med",
+        },
+      },
+      { $unwind: { path: "$med", preserveNullAndEmptyArrays: true } },
+      {
+        $addFields: {
+          unitRetailPriceMinor: {
+            $cond: [
+              {
+                $and: [
+                  { $eq: ["$med.isStripBased", true] },
+                  { $gt: [{ $ifNull: ["$med.stripsPerPack", 1] }, 1] },
+                ],
+              },
+              {
+                $ifNull: [
+                  "$stripSellingPriceMinor",
+                  {
+                    $ifNull: [
+                      "$med.defaultStripSellingPriceMinor",
+                      {
+                        $round: [
+                          {
+                            $divide: [
+                              { $ifNull: ["$sellingPriceMinor", 0] },
+                              { $ifNull: ["$med.stripsPerPack", 1] },
+                            ],
+                          },
+                          0,
+                        ],
+                      },
+                    ],
+                  },
+                ],
+              },
+              { $ifNull: ["$sellingPriceMinor", 0] },
+            ],
+          },
+        },
+      },
+      {
         $group: {
           _id: null,
           totalQuantity: { $sum: "$availableQuantity" },
@@ -484,7 +579,7 @@ export const computeInventoryValuation = async ({
             $sum: { $multiply: ["$availableQuantity", "$weightedAvgCostMinor"] },
           },
           totalRetailValueMinor: {
-            $sum: { $multiply: ["$availableQuantity", "$sellingPriceMinor"] },
+            $sum: { $multiply: ["$availableQuantity", "$unitRetailPriceMinor"] },
           },
           skuCount: { $sum: 1 },
         },

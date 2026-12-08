@@ -49,6 +49,7 @@ import {
   DeliveryCollectionModel,
   DeliveryPersonModel,
   MedicineBarcodeModel,
+  MedicineCatalogModel,
   MedicineModel,
   nextSequence,
   PharmacyStockModel,
@@ -75,11 +76,22 @@ import {
 } from "../accounting/costing.calc.js";
 import {
   allocateFefoBatches,
+  allocateFefoBatchesUpToAvailable,
   evaluateNearExpiry,
   previewFefoBatches,
   refreshStockSummary,
 } from "../accounting/fefo.service.js";
+import {
+  buildOutOfStockItemKey,
+  computeOutOfStockReturnSplit,
+  computeSplitLineCogs,
+  resolveReliableBaseUnitCost,
+} from "./outOfStock.calc.js";
 import { scheduleForecastRecalculation } from "../inventory/forecasting.service.js";
+import {
+  CATALOG_SYNC_SOURCES,
+  syncBarcodesForInvoiceSafe,
+} from "../catalog/barcodeSync.service.js";
 import {
   dispatchDeliveryWhatsappNotification,
   dispatchSalesInvoiceWhatsappNotification,
@@ -122,6 +134,13 @@ export const scanBarcodeForPos = async (
   });
 
   if (!identified.exists || !identified.medicine) {
+    // Auto-register valid complete unknown barcode as minimal `incomplete` reference record (non-blocking)
+    if (identified.parsed?.barcode && !identified.parsed?.errors?.length) {
+      await syncBarcodesForInvoiceSafe({
+        source: CATALOG_SYNC_SOURCES.INVOICE_SALE,
+        entries: [{ barcode: identified.parsed.barcode, medicine: null }],
+      });
+    }
     return {
       exists: false,
       posReady: false,
@@ -379,6 +398,25 @@ export const resolveDeliveryInitialSettlement = ({
 export const createSale = async (input, user, ip) => {
   await assertBranchAccess(user, input.branchId, { requireActive: true });
 
+  // Strict server-side authorization: ONLY the authenticated Pharmacy Owner may confirm
+  // out-of-stock sales or sell Reference Medicine Catalog items without branch inventory.
+  const isOwnerActor = user.role === RoleEnum.OWNER;
+  const hasCatalogOnlyItem = (input.items ?? []).some(
+    (it) => !it.medicineId && Boolean(it.catalogRefId),
+  );
+  if (
+    !isOwnerActor &&
+    (input.allowOutOfStockSale === true ||
+      (Array.isArray(input.confirmedOutOfStockItems) &&
+        input.confirmedOutOfStockItems.length > 0) ||
+      hasCatalogOnlyItem)
+  ) {
+    throw ForbiddenException({
+      message:
+        "Only the pharmacy owner is authorized to confirm and complete sales without sufficient stock",
+    });
+  }
+
   if (input.idempotencyKey) {
     const existing = await SalesInvoiceModel.findOne({
       cashierId: user._id,
@@ -392,9 +430,9 @@ export const createSale = async (input, user, ip) => {
   }
 
   const settings = await getTenantSettings(user.ownerId);
-  const seq = await nextSequence(`sale_${user.ownerId}`);
-  const invoiceNumber = `INV-${String(seq).padStart(6, "0")}`;
   const lowStockEvents = [];
+  const forecastMedicineIds = new Set();
+  const barcodeSyncEntries = [];
 
   const createdId = await runInTransaction(async (session) => {
     // Require an active open shift on this branch
@@ -472,53 +510,115 @@ export const createSale = async (input, user, ip) => {
       };
     }
 
+    // Map Owner's confirmed shortage allowances (if provided) by item key
+    const confirmedMap = new Map();
+    if (isOwnerActor && Array.isArray(input.confirmedOutOfStockItems)) {
+      for (const entry of input.confirmedOutOfStockItems) {
+        const key = buildOutOfStockItemKey({
+          medicineId: entry.medicineId,
+          catalogRefId: entry.catalogRefId,
+        });
+        if (!key) continue;
+        const prev = confirmedMap.get(key);
+        confirmedMap.set(key, {
+          confirmedShortageBaseQty:
+            (prev?.confirmedShortageBaseQty ?? 0) +
+            Math.max(0, Math.trunc(entry.confirmedShortageBaseQty || 0)),
+          shortageUnitCostMinor:
+            entry.shortageUnitCostMinor ?? prev?.shortageUnitCostMinor ?? null,
+        });
+      }
+    }
+
     let subtotalMinor = 0;
     let totalLineDiscountsMinor = 0;
     let totalCogsMinor = 0;
+    let lineDiscountExceeded = false;
+    let hasOutOfStockItems = false;
+    let anyStockDeducted = false;
+    let anyStockChanged = false;
+    const pendingOutOfStockConfirmations = [];
+    const shortageAggByKey = new Map();
     const preparedItems = [];
     const now = new Date();
 
     for (const reqItem of input.items) {
-      const med = await MedicineModel.findOne({
-        _id: reqItem.medicineId,
-        $or: [
-          { scope: "global", ownerId: null },
-          { scope: "tenant", ownerId: user.ownerId },
-        ],
-      })
-        .session(session)
-        .lean();
-      if (!med) {
-        throw NotFoundException({ message: "Medicine not found" });
+      let med = null;
+      let catalogDoc = null;
+      let stock = null;
+      let tenantMed = null;
+
+      if (reqItem.medicineId) {
+        med = await MedicineModel.findOne({
+          _id: reqItem.medicineId,
+          $or: [
+            { scope: "global", ownerId: null },
+            { scope: "tenant", ownerId: user.ownerId },
+          ],
+        })
+          .session(session)
+          .lean();
+        if (!med) {
+          throw NotFoundException({ message: "Medicine not found" });
+        }
+
+        stock = await PharmacyStockModel.findOne({
+          ownerId: user.ownerId,
+          branchId: input.branchId,
+          medicineId: med._id,
+        }).session(session);
+
+        tenantMed = await TenantMedicineSettingModel.findOne({
+          ownerId: user.ownerId,
+          medicineId: med._id,
+        })
+          .session(session)
+          .lean();
+      } else {
+        // Owner-only direct Reference Medicine Catalog sale (NEVER creates inventory or MedicineModel!)
+        catalogDoc = await MedicineCatalogModel.findById(reqItem.catalogRefId)
+          .session(session)
+          .lean();
+        if (!catalogDoc) {
+          throw NotFoundException({
+            message: "Reference catalog medicine not found",
+          });
+        }
       }
 
-      const stock = await PharmacyStockModel.findOne({
-        ownerId: user.ownerId,
-        branchId: input.branchId,
-        medicineId: med._id,
-      }).session(session);
+      const displayBrandName = med ? med.brandName : catalogDoc.nameEn;
+      const isStripBased = med
+        ? Boolean(med.isStripBased)
+        : Boolean(catalogDoc.isStripBased);
+      const stripsPerPack = isStripBased
+        ? Math.max(2, (med ? med.stripsPerPack : catalogDoc.stripsPerPack) ?? 1)
+        : 1;
 
-      const tenantMed = await TenantMedicineSettingModel.findOne({
-        ownerId: user.ownerId,
-        medicineId: med._id,
-      })
-        .session(session)
-        .lean();
+      const packSellingPriceMinor = med
+        ? stock?.sellingPriceMinor ||
+          tenantMed?.sellingPriceMinor ||
+          med.defaultSellingPriceMinor ||
+          (isOwnerActor ? (reqItem.customUnitSellingPriceMinor ?? 0) : 0)
+        : catalogDoc.referencePriceMinor > 0
+          ? catalogDoc.referencePriceMinor
+          : (reqItem.customUnitSellingPriceMinor ?? 0);
 
-      const packSellingPriceMinor =
-        stock?.sellingPriceMinor ||
-        tenantMed?.sellingPriceMinor ||
-        med.defaultSellingPriceMinor ||
-        0;
-      const effectiveStripPriceOverride =
-        stock?.stripSellingPriceMinor ??
-        tenantMed?.stripSellingPriceMinor ??
-        med.defaultStripSellingPriceMinor ??
-        null;
+      if (!med && packSellingPriceMinor <= 0) {
+        throw BadRequestException({
+          message: `Selling price is required for reference catalog item ${displayBrandName}`,
+        });
+      }
+
+      const effectiveStripPriceOverride = med
+        ? (stock?.stripSellingPriceMinor ??
+          tenantMed?.stripSellingPriceMinor ??
+          med.defaultStripSellingPriceMinor ??
+          null)
+        : null;
 
       const resolvedLine = resolveSaleItemUnitsAndPricing({
-        isStripBased: Boolean(med.isStripBased),
-        stripsPerPack: med.stripsPerPack ?? 1,
+        isStripBased,
+        stripsPerPack,
         packSellingPriceMinor,
         stripSellingPriceMinor: effectiveStripPriceOverride,
         saleUnit: reqItem.saleUnit,
@@ -533,85 +633,248 @@ export const createSale = async (input, user, ip) => {
 
       if (lineDiscount > lineGross) {
         throw BadRequestException({
-          message: `Discount for ${med.brandName} exceeds line total`,
+          message: `Discount for ${displayBrandName} exceeds line total`,
         });
       }
 
-      // Enforce staff line-level discount authorization unless supervisor approval is provided
-      if (
-        lineDiscount > 0 &&
-        user.role === RoleEnum.STAFF &&
-        !input.discountApprover
-      ) {
-        if (!user.permissions?.canApplyDiscounts) {
-          throw ForbiddenException({
-            message: "You are not authorized to apply discounts",
-          });
-        }
-        const maxAllowed = percentOf(
-          lineGross,
-          user.permissions.maxDiscountBps ?? 0,
-        );
+      // Enforce staff line-level discount authorization (track exceedance so supervisor credentials are ALWAYS verified)
+      if (lineDiscount > 0 && user.role === RoleEnum.STAFF) {
+        const maxAllowed = user.permissions?.canApplyDiscounts
+          ? percentOf(lineGross, user.permissions.maxDiscountBps ?? 0)
+          : -1;
         if (lineDiscount > maxAllowed) {
-          throw ForbiddenException({
-            message: `Discount for ${med.brandName} exceeds your authorized limit`,
-          });
+          lineDiscountExceeded = true;
+          if (!input.discountApprover) {
+            throw ForbiddenException({
+              message: !user.permissions?.canApplyDiscounts
+                ? "You are not authorized to apply discounts"
+                : `Discount for ${displayBrandName} exceeds your authorized limit`,
+            });
+          }
         }
       }
 
-      // FEFO allocation (rejects insufficient or expired stock!) — ALWAYS in integer base units
-      const allocations = await allocateFefoBatches({
-        session,
-        ownerId: user.ownerId,
-        branchId: toObjectId(input.branchId),
-        medicineId: med._id,
-        medicineName: med.brandName,
-        requestedQty: baseQuantity,
-        timezone: settings.timezone,
+      const balanceBefore = stock?.availableQuantity ?? 0;
+      let allocations = [];
+      let fulfilledQuantity = baseQuantity;
+      let shortageQuantity = 0;
+
+      if (!isOwnerActor) {
+        // Employees/Staff retain strict FEFO allocation & rejection on insufficient/expired stock
+        allocations = await allocateFefoBatches({
+          session,
+          ownerId: user.ownerId,
+          branchId: toObjectId(input.branchId),
+          medicineId: med._id,
+          medicineName: med.brandName,
+          requestedQty: baseQuantity,
+          timezone: settings.timezone,
+        });
+        fulfilledQuantity = baseQuantity;
+        shortageQuantity = 0;
+      } else if (med) {
+        // Owner path: atomically deduct ONLY up to real non-expired stock (never negative!)
+        const partial = await allocateFefoBatchesUpToAvailable({
+          session,
+          ownerId: user.ownerId,
+          branchId: toObjectId(input.branchId),
+          medicineId: med._id,
+          medicineName: med.brandName,
+          requestedQty: baseQuantity,
+          timezone: settings.timezone,
+        });
+        allocations = partial.allocations;
+        fulfilledQuantity = partial.fulfilledQuantity;
+        shortageQuantity = partial.shortageQuantity;
+      } else {
+        // Reference Medicine Catalog item: zero inventory exists; never allocate batches or create stock
+        allocations = [];
+        fulfilledQuantity = 0;
+        shortageQuantity = baseQuantity;
+      }
+
+      if (fulfilledQuantity > 0) {
+        anyStockDeducted = true;
+      }
+
+      let shortageUnitCostMinor = null;
+      let shortageCostSource = null;
+
+      if (shortageQuantity > 0) {
+        hasOutOfStockItems = true;
+        const itemKey = buildOutOfStockItemKey({
+          medicineId: med?._id ?? null,
+          catalogRefId: catalogDoc?._id ?? null,
+        });
+
+        // Look up most recent batch cost if branch WAC is unset (never uses retail selling price!)
+        let latestBatch = null;
+        if (med && !(stock?.weightedAvgCostMinor > 0)) {
+          latestBatch = await StockBatchModel.findOne({
+            ownerId: user.ownerId,
+            medicineId: med._id,
+            effectiveUnitCostMinor: { $gt: 0 },
+          })
+            .sort({ createdAt: -1 })
+            .select("effectiveUnitCostMinor")
+            .session(session)
+            .lean();
+        }
+
+        const reliableCost = resolveReliableBaseUnitCost({
+          stock,
+          latestBatch,
+          tenantMed,
+          med,
+          isStripBased,
+          stripsPerPack,
+        });
+
+        const prevAgg = shortageAggByKey.get(itemKey) ?? {
+          requestedBaseQty: 0,
+          availableBaseQty: 0,
+          shortageBaseQty: 0,
+        };
+        const cumulativeShortage = prevAgg.shortageBaseQty + shortageQuantity;
+        const cumulativeRequested = prevAgg.requestedBaseQty + baseQuantity;
+        const cumulativeAvailable = prevAgg.availableBaseQty + fulfilledQuantity;
+        shortageAggByKey.set(itemKey, {
+          requestedBaseQty: cumulativeRequested,
+          availableBaseQty: cumulativeAvailable,
+          shortageBaseQty: cumulativeShortage,
+        });
+
+        const confirmedEntry = confirmedMap.get(itemKey) ?? null;
+        const ownerEnteredCost =
+          confirmedEntry?.shortageUnitCostMinor &&
+          confirmedEntry.shortageUnitCostMinor > 0
+            ? Math.trunc(confirmedEntry.shortageUnitCostMinor)
+            : null;
+
+        if (ownerEnteredCost !== null) {
+          shortageUnitCostMinor = ownerEnteredCost;
+          shortageCostSource = "owner_entered";
+        } else if (reliableCost.unitCostMinor !== null) {
+          shortageUnitCostMinor = reliableCost.unitCostMinor;
+          shortageCostSource = reliableCost.source;
+        }
+
+        const stockIncreasedShortage =
+          Boolean(input.allowOutOfStockSale) &&
+          Boolean(confirmedEntry) &&
+          cumulativeShortage > confirmedEntry.confirmedShortageBaseQty;
+        if (stockIncreasedShortage) {
+          anyStockChanged = true;
+        }
+
+        const missingCost =
+          shortageUnitCostMinor === null || shortageUnitCostMinor <= 0;
+        const needsConfirmation =
+          !input.allowOutOfStockSale ||
+          !confirmedEntry ||
+          stockIncreasedShortage ||
+          missingCost;
+
+        if (needsConfirmation) {
+          const existingPendingIdx = pendingOutOfStockConfirmations.findIndex(
+            (p) => p.key === itemKey,
+          );
+          const descriptor = {
+            key: itemKey,
+            medicineId: med ? String(med._id) : null,
+            catalogRefId: catalogDoc ? String(catalogDoc._id) : null,
+            medicineName: displayBrandName,
+            requestedBaseQty: cumulativeRequested,
+            availableBaseQty: cumulativeAvailable,
+            shortageBaseQty: cumulativeShortage,
+            saleUnit: resolvedLine.saleUnit,
+            stripsPerPack: resolvedLine.stripsPerPackSnapshot,
+            unitSellingPriceMinor,
+            reliableUnitCostMinor: reliableCost.unitCostMinor,
+            costSource: reliableCost.source,
+            requiresCostInput: reliableCost.unitCostMinor === null,
+            stockChanged: stockIncreasedShortage,
+          };
+          if (existingPendingIdx >= 0) {
+            pendingOutOfStockConfirmations[existingPendingIdx] = descriptor;
+          } else {
+            pendingOutOfStockConfirmations.push(descriptor);
+          }
+          // Continue scanning remaining items so the Owner sees ALL shortages in a single dialog
+          continue;
+        }
+      }
+
+      const cogs = computeSplitLineCogs({
+        fulfilledQty: fulfilledQuantity,
+        fulfilledAllocations: allocations,
+        stockWeightedAvgCostMinor: stock?.weightedAvgCostMinor ?? 0,
+        shortageQty: shortageQuantity,
+        shortageUnitCostMinor: shortageUnitCostMinor ?? 0,
       });
 
-      const balanceBefore = stock?.availableQuantity ?? 0;
-      // Weighted Average Cost policy (UD-01) — cost is per base inventory unit
-      const unitCostMinor =
-        stock?.weightedAvgCostMinor ??
-        allocations[0]?.unitCostMinor ??
-        0;
-      const lineCogsMinor = baseQuantity * unitCostMinor;
+      const unitCostMinor = cogs.blendedUnitCostMinor;
+      const lineCogsMinor = cogs.lineCogsMinor;
       const lineTotalMinor = lineGross - lineDiscount;
 
       subtotalMinor += lineGross;
       totalLineDiscountsMinor += lineDiscount;
       totalCogsMinor += lineCogsMinor;
 
-      if (stock) {
-        stock.lastSoldAt = now;
-        await stock.save({ session });
-      }
-      const updatedStock = await refreshStockSummary({
-        session,
-        ownerId: user.ownerId,
-        branchId: toObjectId(input.branchId),
-        medicineId: med._id,
-        timezone: settings.timezone,
-      });
-
-      if (
-        updatedStock &&
-        updatedStock.availableQuantity <= updatedStock.minStockThreshold
-      ) {
-        lowStockEvents.push({
+      if (med && fulfilledQuantity > 0) {
+        if (stock) {
+          stock.lastSoldAt = now;
+          await stock.save({ session });
+        }
+        const updatedStock = await refreshStockSummary({
+          session,
+          ownerId: user.ownerId,
+          branchId: toObjectId(input.branchId),
           medicineId: med._id,
-          brandName: med.brandName,
-          availableQuantity: updatedStock.availableQuantity,
-          threshold: updatedStock.minStockThreshold,
-          suggestedReorderQty: updatedStock.suggestedReorderQty ?? 0,
+          timezone: settings.timezone,
+        });
+
+        if (
+          updatedStock &&
+          updatedStock.availableQuantity <= updatedStock.minStockThreshold
+        ) {
+          lowStockEvents.push({
+            medicineId: med._id,
+            brandName: med.brandName,
+            availableQuantity: updatedStock.availableQuantity,
+            threshold: updatedStock.minStockThreshold,
+            suggestedReorderQty: updatedStock.suggestedReorderQty ?? 0,
+          });
+        }
+      }
+
+      if (med) {
+        forecastMedicineIds.add(String(med._id));
+      }
+
+      // Collect safe barcode + medicine identification metadata for post-commit Reference Catalog sync
+      const syncMedSource = med ?? catalogDoc;
+      if (reqItem.scannedBarcode) {
+        barcodeSyncEntries.push({
+          barcode: reqItem.scannedBarcode,
+          medicine: syncMedSource,
+        });
+      }
+      if (med?.barcode) {
+        barcodeSyncEntries.push({
+          barcode: med.barcode,
+          medicine: med,
         });
       }
 
       preparedItems.push({
-        medicineId: med._id,
-        medicineNameSnapshot: med.brandName,
+        medicineId: med ? med._id : null,
+        catalogRefId: catalogDoc ? catalogDoc._id : null,
+        medicineNameSnapshot: displayBrandName,
         quantity: baseQuantity,
+        soldWithoutStock: shortageQuantity > 0,
+        fulfilledFromStockQuantity: fulfilledQuantity,
+        shortageQuantity,
         saleUnit: resolvedLine.saleUnit,
         saleQuantity: resolvedLine.saleQuantity,
         stripsPerPackSnapshot: resolvedLine.stripsPerPackSnapshot,
@@ -621,6 +884,11 @@ export const createSale = async (input, user, ip) => {
         lineTotalMinor,
         unitCostMinor,
         lineCogsMinor,
+        fulfilledUnitCostMinor: cogs.fulfilledUnitCostMinor,
+        fulfilledCogsMinor: cogs.fulfilledCogsMinor,
+        shortageUnitCostMinor: cogs.shortageUnitCostMinor,
+        shortageCogsMinor: cogs.shortageCogsMinor,
+        shortageCostSource,
         batchAllocations: allocations,
         scannedBarcode: reqItem.scannedBarcode,
         packageUnit: reqItem.packageUnit ?? resolvedLine.saleUnit,
@@ -629,9 +897,30 @@ export const createSale = async (input, user, ip) => {
             ? resolvedLine.stripsPerPackSnapshot
             : 1,
         balanceBefore,
-        balanceAfter: Math.max(0, balanceBefore - baseQuantity),
+        balanceAfter: Math.max(0, balanceBefore - fulfilledQuantity),
       });
     }
+
+    // If any item requires Owner confirmation or cost entry, abort transaction atomically (zero side effects!)
+    if (pendingOutOfStockConfirmations.length > 0) {
+      throw ConflictException({
+        message: anyStockChanged
+          ? "Available stock changed before checkout. Please review the updated shortage and confirm again."
+          : "Medicine is out of stock or available quantity is insufficient. Owner confirmation is required.",
+        issues: {
+          code: "OUT_OF_STOCK_CONFIRMATION_REQUIRED",
+          stockChanged: anyStockChanged,
+          requiresCostInput: pendingOutOfStockConfirmations.some(
+            (s) => s.requiresCostInput,
+          ),
+          shortages: pendingOutOfStockConfirmations,
+        },
+      });
+    }
+
+    // Allocate sequential invoice number ONLY after all stock & confirmation checks succeed
+    const seq = await nextSequence(`sale_${user.ownerId}`);
+    const invoiceNumber = `INV-${String(seq).padStart(6, "0")}`;
 
     const netAfterLineDiscounts = subtotalMinor - totalLineDiscountsMinor;
     const invDisc = computeInvoiceDiscount({
@@ -657,7 +946,7 @@ export const createSale = async (input, user, ip) => {
       defaultMaxDiscountBps: settings.defaultMaxDiscountBps ?? 1000,
     });
 
-    if (!discAuth.authorized) {
+    if (!discAuth.authorized || lineDiscountExceeded) {
       if (input.discountApprover?.email && input.discountApprover?.password) {
         const approver = await UserModel.findOne({
           email: input.discountApprover.email.toLowerCase().trim(),
@@ -666,16 +955,16 @@ export const createSale = async (input, user, ip) => {
         })
           .select("+passwordHash")
           .session(session);
+        const isLocked =
+          approver?.lockedUntil && new Date(approver.lockedUntil) > new Date();
         const canApprove =
           approver &&
+          !isLocked &&
           (approver.role === RoleEnum.OWNER ||
             approver.permissions?.canApproveDiscounts === true);
         const validPwd =
           canApprove &&
-          (await compare({
-            plaintext: input.discountApprover.password,
-            hash: approver.passwordHash,
-          }));
+          (await compare(input.discountApprover.password, approver.passwordHash));
         if (!validPwd) {
           throw ForbiddenException({
             message:
@@ -818,8 +1107,11 @@ export const createSale = async (input, user, ip) => {
           collectionStatus: isDelivery
             ? DeliveryCollectionStatusEnum.PENDING_COLLECTION
             : null,
-          stockDeducted: true,
-          stockDeductedAt: now,
+          stockDeducted: anyStockDeducted,
+          stockDeductedAt: anyStockDeducted ? now : null,
+          hasOutOfStockItems,
+          outOfStockApprovedBy: hasOutOfStockItems ? user._id : null,
+          outOfStockConfirmedAt: hasOutOfStockItems ? now : null,
           dispatchedAt: isDelivery && input.dispatchNow ? now : null,
           dispatchedBy: isDelivery && input.dispatchNow ? user._id : null,
           deliveryAssigneeId,
@@ -894,8 +1186,12 @@ export const createSale = async (input, user, ip) => {
         branchId: input.branchId,
         salesInvoiceId: sale._id,
         medicineId: it.medicineId,
+        catalogRefId: it.catalogRefId,
         medicineNameSnapshot: it.medicineNameSnapshot,
         quantity: it.quantity,
+        soldWithoutStock: it.soldWithoutStock,
+        fulfilledFromStockQuantity: it.fulfilledFromStockQuantity,
+        shortageQuantity: it.shortageQuantity,
         saleUnit: it.saleUnit,
         saleQuantity: it.saleQuantity,
         stripsPerPackSnapshot: it.stripsPerPackSnapshot,
@@ -905,6 +1201,10 @@ export const createSale = async (input, user, ip) => {
         lineTotalMinor: it.lineTotalMinor,
         unitCostMinor: it.unitCostMinor,
         lineCogsMinor: it.lineCogsMinor,
+        fulfilledCogsMinor: it.fulfilledCogsMinor,
+        shortageUnitCostMinor: it.shortageUnitCostMinor,
+        shortageCogsMinor: it.shortageCogsMinor,
+        shortageCostSource: it.shortageCostSource,
         batchAllocations: it.batchAllocations,
         scannedBarcode: it.scannedBarcode,
         packageUnit: it.packageUnit,
@@ -914,10 +1214,12 @@ export const createSale = async (input, user, ip) => {
       { session, ordered: true },
     );
 
-    // Record stock movements per batch allocation
+    // Record stock movements strictly for quantities actually deducted from real FEFO batches
     const movements = [];
     for (const it of preparedItems) {
+      if (!it.medicineId || !it.batchAllocations?.length) continue;
       let running = it.balanceBefore;
+      const moveUnitCost = it.fulfilledUnitCostMinor || it.unitCostMinor;
       for (const alloc of it.batchAllocations) {
         movements.push({
           ownerId: user.ownerId,
@@ -926,8 +1228,8 @@ export const createSale = async (input, user, ip) => {
           batchId: alloc.batchId,
           type: StockMovementTypeEnum.SALE_OUT,
           quantityDelta: -alloc.quantity,
-          unitCostMinor: it.unitCostMinor,
-          totalCostMinor: -(alloc.quantity * it.unitCostMinor),
+          unitCostMinor: moveUnitCost,
+          totalCostMinor: -(alloc.quantity * moveUnitCost),
           balanceBefore: running,
           balanceAfter: Math.max(0, running - alloc.quantity),
           referenceType: "sales_invoice",
@@ -938,7 +1240,9 @@ export const createSale = async (input, user, ip) => {
         running = Math.max(0, running - alloc.quantity);
       }
     }
-    await StockMovementModel.create(movements, { session, ordered: true });
+    if (movements.length > 0) {
+      await StockMovementModel.create(movements, { session, ordered: true });
+    }
 
     // Record immutable per-method SalePayment records (Cash, Wallet, Bank Transfer, Visa)
     if (settlement.recordedPayments.length > 0) {
@@ -1087,6 +1391,23 @@ export const createSale = async (input, user, ip) => {
         unpaidMinor: settlement.unpaidMinor,
         creditAppliedMinor: settlement.creditAppliedMinor,
         itemsCount: preparedItems.length,
+        hasOutOfStockItems,
+        ...(hasOutOfStockItems
+          ? {
+              outOfStockItems: preparedItems
+                .filter((it) => it.soldWithoutStock)
+                .map((it) => ({
+                  medicineId: it.medicineId,
+                  catalogRefId: it.catalogRefId,
+                  medicineName: it.medicineNameSnapshot,
+                  quantity: it.quantity,
+                  fulfilledFromStockQuantity: it.fulfilledFromStockQuantity,
+                  shortageQuantity: it.shortageQuantity,
+                  shortageUnitCostMinor: it.shortageUnitCostMinor,
+                  shortageCostSource: it.shortageCostSource,
+                })),
+            }
+          : {}),
       },
       ip,
       session,
@@ -1095,14 +1416,24 @@ export const createSale = async (input, user, ip) => {
     return sale._id;
   });
 
-  // Non-blocking predictive stock forecast recalculation & state-transition alerts
-  await scheduleForecastRecalculation({
-    ownerId: user.ownerId,
-    pairs: (input.items ?? []).map((it) => ({
-      branchId: input.branchId,
-      medicineId: it.medicineId,
-    })),
-  });
+  // Non-blocking predictive stock forecast recalculation & state-transition alerts (inventory medicines only)
+  if (forecastMedicineIds.size > 0) {
+    await scheduleForecastRecalculation({
+      ownerId: user.ownerId,
+      pairs: [...forecastMedicineIds].map((medId) => ({
+        branchId: input.branchId,
+        medicineId: medId,
+      })),
+    });
+  }
+
+  // Non-blocking post-commit barcode sync with central Reference Medicine Catalog
+  if (barcodeSyncEntries.length > 0) {
+    await syncBarcodesForInvoiceSafe({
+      source: CATALOG_SYNC_SOURCES.INVOICE_SALE,
+      entries: barcodeSyncEntries,
+    });
+  }
 
   const savedSale = await getSale(createdId, user);
 
@@ -1744,17 +2075,20 @@ export const createReturn = async (input, user, ip) => {
     }
   }
 
-  const origSale = await SalesInvoiceModel.findOne({
+  const origSalePre = await SalesInvoiceModel.findOne({
     _id: input.salesInvoiceId,
     ownerId: user.ownerId,
   }).lean();
-  if (!origSale) throw NotFoundException({ message: "Original sales invoice not found" });
-  await assertBranchAccess(user, origSale.branchId, { requireActive: true });
+  if (!origSalePre) throw NotFoundException({ message: "Original sales invoice not found" });
+  if (origSalePre.status === SaleStatusEnum.CANCELLED) {
+    throw BadRequestException({ message: "Cannot return items from a cancelled invoice" });
+  }
+  await assertBranchAccess(user, origSalePre.branchId, { requireActive: true });
 
   const settings = await getTenantSettings(user.ownerId);
 
   // Verify customer phone if supplied or enforce anonymous-return policy (exempt failed delivery returns)
-  const invPhoneNorm = origSale.customerSnapshot?.normalizedPhone;
+  const invPhoneNorm = origSalePre.customerSnapshot?.normalizedPhone;
   if (invPhoneNorm && input.customerPhone) {
     if (normalizePhoneNumber(input.customerPhone) !== invPhoneNorm) {
       throw BadRequestException({
@@ -1775,6 +2109,18 @@ export const createReturn = async (input, user, ip) => {
   const returnNumber = `RET-${String(seq).padStart(6, "0")}`;
 
   const createdReturnId = await runInTransaction(async (session) => {
+    // Reload original sale inside transaction for consistent concurrent partial-return state
+    const origSale = await SalesInvoiceModel.findOne({
+      _id: input.salesInvoiceId,
+      ownerId: user.ownerId,
+    })
+      .session(session)
+      .lean();
+    if (!origSale) throw NotFoundException({ message: "Original sales invoice not found" });
+    if (origSale.status === SaleStatusEnum.CANCELLED) {
+      throw BadRequestException({ message: "Cannot return items from a cancelled invoice" });
+    }
+
     const shift = await ShiftModel.findOne({
       ownerId: user.ownerId,
       branchId: origSale.branchId,
@@ -1827,83 +2173,112 @@ export const createReturn = async (input, user, ip) => {
       origItem.returnedQuantity += returnBaseUnits;
       await origItem.save({ session });
 
-      // Proportionally reflect any invoice-level discount
-      const invoiceRatioNum = origSale.totalMinor;
-      const invoiceRatioDen =
-        origSale.subtotalMinor - (origSale.discountMinor - (origSale.subtotalMinor - origSale.totalMinor)) ||
-        origSale.totalMinor;
+      // Proportionally reflect ONLY invoice-level discount (line discounts are already deducted in origItem.lineTotalMinor)
+      const invoiceDisc = Math.max(0, origSale.invoiceDiscountAmountMinor ?? 0);
+      const lineDiscountsTotal = Math.max(
+        0,
+        (origSale.discountMinor ?? 0) - invoiceDisc,
+      );
+      const netAfterLineDiscounts = Math.max(
+        0,
+        (origSale.subtotalMinor ?? 0) - lineDiscountsTotal,
+      );
+      const netProductsAfterInvoiceDisc = Math.max(
+        0,
+        netAfterLineDiscounts - invoiceDisc,
+      );
       let lineRefund = computeReturnLineRefund({
         origLineTotalMinor: origItem.lineTotalMinor,
         origQuantity: origItem.quantity,
         returnQuantity: returnBaseUnits,
       });
-      if (invoiceRatioDen > 0 && invoiceRatioNum < invoiceRatioDen) {
-        lineRefund = Number(
-          (BigInt(lineRefund) * BigInt(invoiceRatioNum)) / BigInt(invoiceRatioDen),
-        );
+      if (invoiceDisc > 0 && netAfterLineDiscounts > 0) {
+        const num = BigInt(lineRefund) * BigInt(netProductsAfterInvoiceDisc);
+        const den = BigInt(netAfterLineDiscounts);
+        lineRefund = Number((num + den / 2n) / den);
       }
 
       totalRefundMinor += lineRefund;
-      const cogsPortion = returnBaseUnits * origItem.unitCostMinor;
+      const returnSplit = computeOutOfStockReturnSplit({
+        origQuantity: origItem.quantity,
+        origFulfilledFromStockQty: origItem.fulfilledFromStockQuantity,
+        origReturnedFromStockQty: origItem.returnedFromStockQuantity ?? 0,
+        returnBaseUnits,
+        origUnitCostMinor: origItem.unitCostMinor,
+        origFulfilledCogsMinor: origItem.fulfilledCogsMinor,
+        origShortageQty: origItem.shortageQuantity ?? 0,
+        origShortageUnitCostMinor: origItem.shortageUnitCostMinor,
+      });
+      const cogsPortion = returnSplit.totalReturnedCogsMinor;
       let restockedBatchId;
 
+      if (returnSplit.restockableUnits > 0) {
+        origItem.returnedFromStockQuantity =
+          (origItem.returnedFromStockQuantity ?? 0) + returnSplit.restockableUnits;
+        await origItem.save({ session });
+      }
+
       if (reqItem.condition === ReturnConditionEnum.SELLABLE) {
+        // Recover full historical COGS of returned sellable units (both stocked + out-of-stock portions)
         restockedCogsMinor += cogsPortion;
-        // Restock into the latest-expiring original batch
-        const targetAlloc =
-          origItem.batchAllocations?.[origItem.batchAllocations.length - 1];
-        if (targetAlloc) {
-          const batch = await StockBatchModel.findOneAndUpdate(
-            { _id: targetAlloc.batchId, ownerId: user.ownerId },
-            {
-              $inc: { remainingQuantity: returnBaseUnits },
-              $set: { status: BatchStatusEnum.ACTIVE },
-            },
-            { new: true, session },
-          );
-          restockedBatchId = batch?._id;
-        }
 
-        const stock = await PharmacyStockModel.findOne({
-          ownerId: user.ownerId,
-          branchId: origSale.branchId,
-          medicineId: origItem.medicineId,
-        }).session(session);
-        const before = stock?.availableQuantity ?? 0;
+        // Restock ONLY the portion originally deducted from real inventory batches (never inflate stock!)
+        if (origItem.medicineId && returnSplit.restockableUnits > 0) {
+          const targetAlloc =
+            origItem.batchAllocations?.[origItem.batchAllocations.length - 1];
+          if (targetAlloc) {
+            const batch = await StockBatchModel.findOneAndUpdate(
+              { _id: targetAlloc.batchId, ownerId: user.ownerId },
+              {
+                $inc: { remainingQuantity: returnSplit.restockableUnits },
+                $set: { status: BatchStatusEnum.ACTIVE },
+              },
+              { new: true, session },
+            );
+            restockedBatchId = batch?._id;
+          }
 
-        if (stock) {
-          stock.weightedAvgCostMinor = computeWeightedAverageCost({
-            existingQty: before,
-            existingAvgCostMinor: stock.weightedAvgCostMinor,
-            incomingQty: returnBaseUnits,
-            incomingTotalCostMinor: cogsPortion,
+          const stock = await PharmacyStockModel.findOne({
+            ownerId: user.ownerId,
+            branchId: origSale.branchId,
+            medicineId: origItem.medicineId,
+          }).session(session);
+          const before = stock?.availableQuantity ?? 0;
+
+          if (stock) {
+            stock.weightedAvgCostMinor = computeWeightedAverageCost({
+              existingQty: before,
+              existingAvgCostMinor: stock.weightedAvgCostMinor,
+              incomingQty: returnSplit.restockableUnits,
+              incomingTotalCostMinor: returnSplit.restockedCogsMinor,
+            });
+            await stock.save({ session });
+          }
+
+          await refreshStockSummary({
+            session,
+            ownerId: user.ownerId,
+            branchId: origSale.branchId,
+            medicineId: origItem.medicineId,
+            timezone: settings.timezone,
           });
-          await stock.save({ session });
+
+          movements.push({
+            ownerId: user.ownerId,
+            branchId: origSale.branchId,
+            medicineId: origItem.medicineId,
+            batchId: restockedBatchId,
+            type: StockMovementTypeEnum.RETURN_IN,
+            quantityDelta: returnSplit.restockableUnits,
+            unitCostMinor: returnSplit.fulfilledUnitCostMinor,
+            totalCostMinor: returnSplit.restockedCogsMinor,
+            balanceBefore: before,
+            balanceAfter: before + returnSplit.restockableUnits,
+            referenceType: "sales_return",
+            reason: `Return ${returnNumber} (sellable): ${input.reason}`,
+            performedBy: user._id,
+          });
         }
-
-        await refreshStockSummary({
-          session,
-          ownerId: user.ownerId,
-          branchId: origSale.branchId,
-          medicineId: origItem.medicineId,
-          timezone: settings.timezone,
-        });
-
-        movements.push({
-          ownerId: user.ownerId,
-          branchId: origSale.branchId,
-          medicineId: origItem.medicineId,
-          batchId: restockedBatchId,
-          type: StockMovementTypeEnum.RETURN_IN,
-          quantityDelta: returnBaseUnits,
-          unitCostMinor: origItem.unitCostMinor,
-          totalCostMinor: cogsPortion,
-          balanceBefore: before,
-          balanceAfter: before + returnBaseUnits,
-          referenceType: "sales_return",
-          reason: `Return ${returnNumber} (sellable): ${input.reason}`,
-          performedBy: user._id,
-        });
       } else if (reqItem.condition === ReturnConditionEnum.QUARANTINED) {
         // Quarantined / Pending Inspection: NEVER enters sellable stock until inspected!
         const targetAlloc =
@@ -1911,46 +2286,56 @@ export const createReturn = async (input, user, ip) => {
         quarantinedInspections.push({
           ownerId: user.ownerId,
           branchId: origSale.branchId,
-          medicineId: origItem.medicineId,
+          medicineId: origItem.medicineId ?? null,
+          catalogRefId: origItem.catalogRefId ?? null,
           targetBatchId: targetAlloc?.batchId ?? null,
           quantity: returnBaseUnits,
+          restockableQuantity: returnSplit.restockableUnits,
           unitCostMinor: origItem.unitCostMinor,
           status: "pending",
         });
       } else {
         // Damaged, expired, or opened: do NOT return to sellable inventory
         lossCogsMinor += cogsPortion;
-        const stock = await PharmacyStockModel.findOne({
-          ownerId: user.ownerId,
-          branchId: origSale.branchId,
-          medicineId: origItem.medicineId,
-        })
-          .session(session)
-          .lean();
-        const curQty = stock?.availableQuantity ?? 0;
+        if (origItem.medicineId) {
+          const stock = await PharmacyStockModel.findOne({
+            ownerId: user.ownerId,
+            branchId: origSale.branchId,
+            medicineId: origItem.medicineId,
+          })
+            .session(session)
+            .lean();
+          const curQty = stock?.availableQuantity ?? 0;
 
-        movements.push({
-          ownerId: user.ownerId,
-          branchId: origSale.branchId,
-          medicineId: origItem.medicineId,
-          type: StockMovementTypeEnum.RETURN_DAMAGED_LOSS,
-          quantityDelta: 0,
-          unitCostMinor: origItem.unitCostMinor,
-          totalCostMinor: -cogsPortion,
-          balanceBefore: curQty,
-          balanceAfter: curQty,
-          referenceType: "sales_return",
-          reason: `Return ${returnNumber} (${reqItem.condition}): ${input.reason}`,
-          performedBy: user._id,
-        });
+          movements.push({
+            ownerId: user.ownerId,
+            branchId: origSale.branchId,
+            medicineId: origItem.medicineId,
+            type: StockMovementTypeEnum.RETURN_DAMAGED_LOSS,
+            quantityDelta: 0,
+            unitCostMinor: origItem.unitCostMinor,
+            totalCostMinor: -cogsPortion,
+            balanceBefore: curQty,
+            balanceAfter: curQty,
+            referenceType: "sales_return",
+            reason: `Return ${returnNumber} (${reqItem.condition}): ${input.reason}`,
+            performedBy: user._id,
+          });
+        }
       }
 
       returnItemsPayload.push({
         ownerId: user.ownerId,
         branchId: origSale.branchId,
         salesInvoiceItemId: origItem._id,
-        medicineId: origItem.medicineId,
+        medicineId: origItem.medicineId ?? null,
+        catalogRefId: origItem.catalogRefId ?? null,
         quantity: returnBaseUnits,
+        restockedQuantity:
+          reqItem.condition === ReturnConditionEnum.SELLABLE
+            ? returnSplit.restockableUnits
+            : 0,
+        nonStockedReturnedQuantity: returnSplit.nonStockedReturnedUnits,
         returnUnit: effectiveReturnUnit,
         returnUnitQuantity: returnUnitQty,
         condition: reqItem.condition,
@@ -2092,7 +2477,8 @@ export const createReturn = async (input, user, ip) => {
         quarantinedInspections.map((q) => {
           const matchedItem = createdRetItems.find(
             (ci) =>
-              String(ci.medicineId) === String(q.medicineId) &&
+              String(ci.medicineId ?? "") === String(q.medicineId ?? "") &&
+              String(ci.catalogRefId ?? "") === String(q.catalogRefId ?? "") &&
               ci.condition === ReturnConditionEnum.QUARANTINED,
           );
           return {
@@ -2282,14 +2668,19 @@ export const createReturn = async (input, user, ip) => {
     .populate("medicineId", "brandName")
     .lean();
 
-  // Recalculate predictive forecasts after finalized sales return (non-blocking)
-  await scheduleForecastRecalculation({
-    ownerId: user.ownerId,
-    pairs: items.map((it) => ({
+  // Recalculate predictive forecasts after finalized sales return (non-blocking; inventory medicines only)
+  const returnForecastPairs = items
+    .filter((it) => Boolean(it.medicineId))
+    .map((it) => ({
       branchId: saved.branchId?._id ?? saved.branchId,
       medicineId: it.medicineId?._id ?? it.medicineId,
-    })),
-  });
+    }));
+  if (returnForecastPairs.length > 0) {
+    await scheduleForecastRecalculation({
+      ownerId: user.ownerId,
+      pairs: returnForecastPairs,
+    });
+  }
 
   return serializeReturn(saved, items, user.role);
 };
@@ -2342,6 +2733,9 @@ export const listReturnInspections = async (query, user) => {
     .populate("salesReturnId", "returnNumber returnedAt")
     .populate("inspectedBy", "fullName")
     .lean();
+  if (user.role === RoleEnum.STAFF) {
+    return rows.map(({ unitCostMinor: _hidden, ...rest }) => rest);
+  }
   return rows;
 };
 
@@ -2379,64 +2773,73 @@ export const resolveReturnInspection = async (id, { outcome, notes }, user, ip) 
       });
     }
 
-    const stock = await PharmacyStockModel.findOne({
-      ownerId: user.ownerId,
-      branchId: claimed.branchId,
-      medicineId: claimed.medicineId,
-    }).session(session);
+    const stock = claimed.medicineId
+      ? await PharmacyStockModel.findOne({
+          ownerId: user.ownerId,
+          branchId: claimed.branchId,
+          medicineId: claimed.medicineId,
+        }).session(session)
+      : null;
     const before = stock?.availableQuantity ?? 0;
+    const restockQty =
+      claimed.restockableQuantity === null || claimed.restockableQuantity === undefined
+        ? claimed.quantity
+        : Math.min(claimed.quantity, Math.max(0, claimed.restockableQuantity));
     const cogsPortion = claimed.quantity * claimed.unitCostMinor;
+    const restockCogsPortion = restockQty * claimed.unitCostMinor;
 
     if (outcome === "restocked_sellable") {
-      if (claimed.targetBatchId) {
-        await StockBatchModel.findOneAndUpdate(
-          { _id: claimed.targetBatchId, ownerId: user.ownerId },
-          {
-            $inc: { remainingQuantity: claimed.quantity },
-            $set: { status: BatchStatusEnum.ACTIVE },
-          },
+      if (claimed.medicineId && restockQty > 0) {
+        if (claimed.targetBatchId) {
+          await StockBatchModel.findOneAndUpdate(
+            { _id: claimed.targetBatchId, ownerId: user.ownerId },
+            {
+              $inc: { remainingQuantity: restockQty },
+              $set: { status: BatchStatusEnum.ACTIVE },
+            },
+            { session },
+          );
+        }
+        if (stock) {
+          stock.weightedAvgCostMinor = computeWeightedAverageCost({
+            existingQty: before,
+            existingAvgCostMinor: stock.weightedAvgCostMinor,
+            incomingQty: restockQty,
+            incomingTotalCostMinor: restockCogsPortion,
+          });
+          await stock.save({ session });
+        }
+        await refreshStockSummary({
+          session,
+          ownerId: user.ownerId,
+          branchId: claimed.branchId,
+          medicineId: claimed.medicineId,
+          timezone: settings.timezone,
+        });
+
+        await StockMovementModel.create(
+          [
+            {
+              ownerId: user.ownerId,
+              branchId: claimed.branchId,
+              medicineId: claimed.medicineId,
+              batchId: claimed.targetBatchId,
+              type: StockMovementTypeEnum.RETURN_IN,
+              quantityDelta: restockQty,
+              unitCostMinor: claimed.unitCostMinor,
+              totalCostMinor: restockCogsPortion,
+              balanceBefore: before,
+              balanceAfter: before + restockQty,
+              referenceType: "return_inspection",
+              referenceId: claimed._id,
+              reason: `Quarantine inspection passed (sellable)${notes ? `: ${notes}` : ""}`,
+              performedBy: user._id,
+            },
+          ],
           { session },
         );
       }
-      if (stock) {
-        stock.weightedAvgCostMinor = computeWeightedAverageCost({
-          existingQty: before,
-          existingAvgCostMinor: stock.weightedAvgCostMinor,
-          incomingQty: claimed.quantity,
-          incomingTotalCostMinor: cogsPortion,
-        });
-        await stock.save({ session });
-      }
-      await refreshStockSummary({
-        session,
-        ownerId: user.ownerId,
-        branchId: claimed.branchId,
-        medicineId: claimed.medicineId,
-        timezone: settings.timezone,
-      });
-
-      await StockMovementModel.create(
-        [
-          {
-            ownerId: user.ownerId,
-            branchId: claimed.branchId,
-            medicineId: claimed.medicineId,
-            batchId: claimed.targetBatchId,
-            type: StockMovementTypeEnum.RETURN_IN,
-            quantityDelta: claimed.quantity,
-            unitCostMinor: claimed.unitCostMinor,
-            totalCostMinor: cogsPortion,
-            balanceBefore: before,
-            balanceAfter: before + claimed.quantity,
-            referenceType: "return_inspection",
-            referenceId: claimed._id,
-            reason: `Quarantine inspection passed (sellable)${notes ? `: ${notes}` : ""}`,
-            performedBy: user._id,
-          },
-        ],
-        { session },
-      );
-    } else {
+    } else if (claimed.medicineId) {
       await StockMovementModel.create(
         [
           {

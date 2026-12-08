@@ -32,6 +32,7 @@ const purchaseItemSchema = (lang) =>
         .nonNegInt(lang, { max: 10000, name: "Discount percentage" })
         .optional(),
       pricingSource: z.enum(["barcode_scan", "manual", "ocr"]).optional(),
+      scannedBarcode: f.optionalText(64),
       batchNumber: z.string().trim().min(1).max(80),
       expiryDate: f.date(lang),
     })

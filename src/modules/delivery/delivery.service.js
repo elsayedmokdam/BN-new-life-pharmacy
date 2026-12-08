@@ -345,10 +345,10 @@ const verifyOwnerAuthorization = async ({
     .select("+passwordHash")
     .session(session);
   if (!ownerDoc) return null;
-  const ok = await compare({
-    plaintext: password,
-    hash: ownerDoc.passwordHash,
-  });
+  if (ownerDoc.lockedUntil && new Date(ownerDoc.lockedUntil) > new Date()) {
+    return null;
+  }
+  const ok = await compare(password, ownerDoc.passwordHash);
   return ok ? ownerDoc._id : null;
 };
 
@@ -1474,6 +1474,42 @@ export const reverseDeliveryCollection = async (
         0,
         (sale.deliveryRiderShortageMinor ?? 0) - (orig.shortfallMinor ?? 0),
       );
+    }
+    if (
+      orig.shortfallAttribution === "customer_unpaid" &&
+      (orig.shortfallMinor ?? 0) > 0
+    ) {
+      const debtRevMinor = orig.shortfallMinor;
+      sale.settledUnpaidDebtMinor = Math.max(
+        0,
+        (sale.settledUnpaidDebtMinor ?? 0) - debtRevMinor,
+      );
+      if (sale.customerId) {
+        const custAfter = await CustomerModel.findOneAndUpdate(
+          { _id: sale.customerId, ownerId: user.ownerId },
+          { $inc: { balanceMinor: debtRevMinor } },
+          { new: true, session },
+        ).lean();
+        if (custAfter) {
+          await CustomerLedgerModel.create(
+            [
+              {
+                ownerId: user.ownerId,
+                branchId: sale.branchId,
+                customerId: sale.customerId,
+                type: CustomerLedgerTypeEnum.MANUAL_ADJUSTMENT,
+                amountMinor: debtRevMinor,
+                balanceAfterMinor: custAfter.balanceMinor,
+                referenceType: "delivery_collection_reversal",
+                referenceId: orig._id,
+                note: `Reversed delivery unpaid shortfall on ${sale.invoiceNumber}: ${reason}`,
+                performedBy: user._id,
+              },
+            ],
+            { session },
+          );
+        }
+      }
     }
     sale.deliveryTimeline.push({
       status: "collection_reversed",

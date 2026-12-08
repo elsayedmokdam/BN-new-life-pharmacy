@@ -57,6 +57,9 @@ export const serializeSale = (sale, items = [], role) => {
         : null),
     stockDeducted: sale.stockDeducted ?? true,
     stockDeductedAt: sale.stockDeductedAt ?? sale.soldAt ?? null,
+    hasOutOfStockItems: Boolean(sale.hasOutOfStockItems),
+    outOfStockApprovedBy: sale.outOfStockApprovedBy ?? null,
+    outOfStockConfirmedAt: sale.outOfStockConfirmedAt ?? null,
     dispatchedAt: sale.dispatchedAt ?? null,
     dispatchedBy: sale.dispatchedBy?.fullName
       ? { _id: sale.dispatchedBy._id, fullName: sale.dispatchedBy.fullName }
@@ -91,9 +94,15 @@ export const serializeSale = (sale, items = [], role) => {
 
   if (items.length) {
     base.items = items.map((it) => {
+      const fulfilledQty =
+        it.fulfilledFromStockQuantity === null ||
+        it.fulfilledFromStockQuantity === undefined
+          ? Math.max(0, (it.quantity ?? 0) - (it.shortageQuantity ?? 0))
+          : it.fulfilledFromStockQuantity;
       const row = {
         _id: it._id,
-        medicineId: it.medicineId?._id ?? it.medicineId,
+        medicineId: it.medicineId?._id ?? it.medicineId ?? null,
+        catalogRefId: it.catalogRefId?._id ?? it.catalogRefId ?? null,
         medicineName: it.medicineNameSnapshot,
         barcode: it.medicineId?.barcode,
         scannedBarcode: it.scannedBarcode,
@@ -109,6 +118,9 @@ export const serializeSale = (sale, items = [], role) => {
           0,
           (it.quantity ?? 0) - (it.returnedQuantity ?? 0),
         ),
+        soldWithoutStock: Boolean(it.soldWithoutStock),
+        fulfilledFromStockQuantity: fulfilledQty,
+        shortageQuantity: it.shortageQuantity ?? 0,
         unitSellingPriceMinor: it.unitSellingPriceMinor,
         discountMinor: it.discountMinor,
         lineTotalMinor: it.lineTotalMinor,
@@ -123,6 +135,21 @@ export const serializeSale = (sale, items = [], role) => {
       if (role === RoleEnum.OWNER) {
         row.unitCostMinor = it.unitCostMinor;
         row.lineCogsMinor = it.lineCogsMinor;
+        if (it.fulfilledCogsMinor !== null && it.fulfilledCogsMinor !== undefined) {
+          row.fulfilledCogsMinor = it.fulfilledCogsMinor;
+        }
+        if (
+          it.shortageUnitCostMinor !== null &&
+          it.shortageUnitCostMinor !== undefined
+        ) {
+          row.shortageUnitCostMinor = it.shortageUnitCostMinor;
+        }
+        if ((it.shortageCogsMinor ?? 0) > 0) {
+          row.shortageCogsMinor = it.shortageCogsMinor;
+        }
+        if (it.shortageCostSource) {
+          row.shortageCostSource = it.shortageCostSource;
+        }
       }
       return row;
     });

@@ -25,6 +25,7 @@ import {
   UserModel,
 } from "../../DB/models/index.js";
 import { normalizePhoneNumber } from "../customer/phone.util.js";
+import { allowedBranchFilter } from "../../middleware/authorization.middleware.js";
 
 const validateTenantBranches = async (ownerId, branchIds = []) => {
   if (!branchIds?.length) return [];
@@ -85,11 +86,13 @@ export const listDeliveryPersonnel = async (query, user) => {
   const filter = { ownerId: user.ownerId };
   if (query.type) filter.type = query.type;
   if (typeof query.isActive === "boolean") filter.isActive = query.isActive;
-  if (query.branchId) {
-    filter.$or = [
-      { branchIds: { $size: 0 } },
-      { branchIds: toObjectId(query.branchId) },
-    ];
+  const branchScope = allowedBranchFilter(user, query.branchId);
+  if (branchScope) {
+    const branchMatch =
+      typeof branchScope === "object" && Array.isArray(branchScope.$in)
+        ? { $in: branchScope.$in.map(toObjectId) }
+        : toObjectId(branchScope);
+    filter.$or = [{ branchIds: { $size: 0 } }, { branchIds: branchMatch }];
   }
   if (query.search?.trim()) {
     const rx = new RegExp(escapeRegex(query.search.trim()), "i");
@@ -127,11 +130,13 @@ export const listDeliveryPersonnel = async (query, user) => {
 
 export const listAssignableDeliveryPersonnel = async (query, user) => {
   const filter = { ownerId: user.ownerId, isActive: true };
-  if (query.branchId) {
-    filter.$or = [
-      { branchIds: { $size: 0 } },
-      { branchIds: toObjectId(query.branchId) },
-    ];
+  const branchScope = allowedBranchFilter(user, query.branchId);
+  if (branchScope) {
+    const branchMatch =
+      typeof branchScope === "object" && Array.isArray(branchScope.$in)
+        ? { $in: branchScope.$in.map(toObjectId) }
+        : toObjectId(branchScope);
+    filter.$or = [{ branchIds: { $size: 0 } }, { branchIds: branchMatch }];
   }
   if (query.search?.trim()) {
     const rx = new RegExp(escapeRegex(query.search.trim()), "i");

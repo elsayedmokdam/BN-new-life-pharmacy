@@ -65,6 +65,8 @@ const LABELS = {
     stripUnit: "شريط",
     individual: "فرد",
     institution: "مؤسسة",
+    soldWithoutStock: "مباع بدون رصيد",
+    shortageUnits: "بدون رصيد",
   },
   en: {
     salesInvoice: "Sales Invoice",
@@ -119,6 +121,8 @@ const LABELS = {
     stripUnit: "strip",
     individual: "Individual",
     institution: "Institution",
+    soldWithoutStock: "Sold without stock",
+    shortageUnits: "without stock",
   },
 };
 
@@ -397,6 +401,15 @@ export const buildSalesInvoicePdf = (
     const val = `${money(it.lineTotalMinor)} ${currency}`;
     drawPair(label, val, y, { fontSize: fs });
     y += step;
+    if (it.soldWithoutStock && (it.shortageQuantity ?? 0) > 0) {
+      drawPair(
+        `  [${Lbl.soldWithoutStock}: ${it.shortageQuantity}/${it.quantity}]`,
+        "",
+        y,
+        { fontSize: isThermal ? 6.5 : 8, color: MUTED },
+      );
+      y += isThermal ? 10 : 12;
+    }
     if (!isThermal && (it.discountMinor ?? 0) > 0) {
       drawPair(
         `  ${Lbl.price}: ${money(unitPrice)} | ${Lbl.discount}: -${money(it.discountMinor)}`,

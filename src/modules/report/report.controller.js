@@ -4,6 +4,7 @@ import { successResponse } from "../../common/utils/index.js";
 import {
   authenticationMiddleware as authentication,
   authorizationMiddleware as authorization,
+  subscriptionGuardMiddleware as subscriptionGuard,
   validationMiddleware as validation,
 } from "../../middleware/index.js";
 import {
@@ -33,7 +34,16 @@ mount("/expenses", K.EXPENSES);
 mount("/inventory-valuation", K.INVENTORY_VALUATION);
 mount("/handovers", K.HANDOVERS);
 mount("/returns", K.RETURNS);
-mount("/branch-comparison", K.BRANCH_COMPARISON);
+router.get(
+  "/branch-comparison",
+  subscriptionGuard({ feature: "multiBranchAnalytics", write: false }),
+  validation(reportQuerySchema),
+  async (req, res) =>
+    successResponse({
+      res,
+      data: await buildReport(K.BRANCH_COMPARISON, req.validated.query, req.user),
+    }),
+);
 mount("/staff-performance", K.STAFF_PERFORMANCE);
 mount("/delivery-performance", K.DELIVERY_PERFORMANCE);
 mount("/supplier-ledger", K.SUPPLIER_LEDGER);

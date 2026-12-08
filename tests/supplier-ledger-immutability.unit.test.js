@@ -25,6 +25,7 @@ import {
   SettingModel,
   StockBatchModel,
   StockMovementModel,
+  SubscriptionModel,
   SupplierCreditModel,
   SupplierLedgerModel,
   SupplierModel,
@@ -417,6 +418,15 @@ const createTransactionalHarness = () => {
     return { _id, seq: next };
   });
 
+  // SubscriptionModel — skip background forecast recalculation in supplier-ledger harness
+  patch(SubscriptionModel, "findOne", () =>
+    makeQuery(() => ({
+      status: "active",
+      expiresAt: new Date(Date.now() + 30 * 86_400_000),
+      planSnapshot: { features: { inventoryForecasting: false } },
+    })),
+  );
+
   // PurchaseInvoiceModel
   patch(PurchaseInvoiceModel, "findOne", (filter) =>
     makeQuery(({ session }) => {
@@ -439,8 +449,9 @@ const createTransactionalHarness = () => {
       assertSessionUsable(s);
       const rec = db.purchases.find((r) => matchesFilter(r, filter));
       if (!rec) return null;
+      const before = { ...rec };
       if (update.$set) Object.assign(rec, update.$set);
-      return { ...rec };
+      return opts?.new === false ? before : { ...rec };
     }),
   );
 

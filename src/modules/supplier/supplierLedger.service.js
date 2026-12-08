@@ -33,7 +33,10 @@ import {
   SupplierModel,
   SupplierPaymentModel,
 } from "../../DB/models/index.js";
-import { assertBranchAccess } from "../../middleware/authorization.middleware.js";
+import {
+  allowedBranchFilter,
+  assertBranchAccess,
+} from "../../middleware/authorization.middleware.js";
 import { savePrivateFile } from "../../middleware/uploadFiles.middleware.js";
 
 /**
@@ -323,7 +326,13 @@ export const getSupplierFinancialSummary = async (supplierId, query, user) => {
   await backfillSupplierLedgerForSupplier(user.ownerId, supplier._id);
 
   const filter = { ownerId: user.ownerId, supplierId: supplier._id };
-  if (query.branchId) filter.branchId = toObjectId(query.branchId);
+  const branchScope = allowedBranchFilter(user, query.branchId);
+  if (branchScope) {
+    filter.branchId =
+      typeof branchScope === "object" && Array.isArray(branchScope.$in)
+        ? { $in: branchScope.$in.map(toObjectId) }
+        : toObjectId(branchScope);
+  }
   if (query.from || query.to) {
     filter.occurredAt = {};
     if (query.from) filter.occurredAt.$gte = combineDateTime(query.from);
@@ -348,7 +357,13 @@ export const getSupplierLedger = async (supplierId, query, user) => {
   await backfillSupplierLedgerForSupplier(user.ownerId, supplier._id);
 
   const baseFilter = { ownerId: user.ownerId, supplierId: supplier._id };
-  if (query.branchId) baseFilter.branchId = toObjectId(query.branchId);
+  const branchScope = allowedBranchFilter(user, query.branchId);
+  const scopedBranchId = branchScope
+    ? typeof branchScope === "object" && Array.isArray(branchScope.$in)
+      ? { $in: branchScope.$in.map(toObjectId) }
+      : toObjectId(branchScope)
+    : null;
+  if (scopedBranchId) baseFilter.branchId = scopedBranchId;
 
   const fromDate = query.from ? combineDateTime(query.from) : null;
   const toDate = query.to ? combineDateTime(query.to, "23:59") : null;
@@ -379,7 +394,7 @@ export const getSupplierLedger = async (supplierId, query, user) => {
     SupplierPaymentModel.find({
       ownerId: user.ownerId,
       supplierId: supplier._id,
-      ...(query.branchId ? { branchId: toObjectId(query.branchId) } : {}),
+      ...(scopedBranchId ? { branchId: scopedBranchId } : {}),
     })
       .sort({ paidAt: -1 })
       .limit(100)

@@ -44,21 +44,51 @@ export const createSaleSchema = (lang) =>
         .optional(),
       items: z
         .array(
-          z.strictObject({
-            medicineId: f.mongoId(lang),
-            quantity: f.positiveInt(lang, { max: 10000 }),
-            saleUnit: z.enum(Object.values(SaleUnitEnum)).optional(),
-            saleQuantity: f.positiveInt(lang, { max: 10000 }).optional(),
-            discountMinor: f.minor(lang, { min: 0, name: "Item discount" }).default(0),
-            scannedBarcode: f.optionalText(64),
-            packageUnit: f.optionalText(40),
-            conversionFactor: f
-              .positiveInt(lang, { max: 10000, name: "Conversion factor" })
-              .optional(),
-          }),
+          z
+            .strictObject({
+              medicineId: f.optionalId(lang),
+              catalogRefId: f.optionalId(lang),
+              quantity: f.positiveInt(lang, { max: 10000 }),
+              saleUnit: z.enum(Object.values(SaleUnitEnum)).optional(),
+              saleQuantity: f.positiveInt(lang, { max: 10000 }).optional(),
+              discountMinor: f.minor(lang, { min: 0, name: "Item discount" }).default(0),
+              customUnitSellingPriceMinor: f
+                .minor(lang, { min: 1, name: "Unit selling price" })
+                .optional(),
+              scannedBarcode: f.optionalText(64),
+              packageUnit: f.optionalText(40),
+              conversionFactor: f
+                .positiveInt(lang, { max: 10000, name: "Conversion factor" })
+                .optional(),
+            })
+            .refine((it) => Boolean(it.medicineId) || Boolean(it.catalogRefId), {
+              message: "Each sale item must reference a medicine or catalog entry",
+              path: ["medicineId"],
+            }),
         )
         .min(1, "Add at least one medicine to the sale")
         .max(200),
+      allowOutOfStockSale: z.boolean().optional().default(false),
+      confirmedOutOfStockItems: z
+        .array(
+          z
+            .strictObject({
+              medicineId: f.optionalId(lang),
+              catalogRefId: f.optionalId(lang),
+              confirmedShortageBaseQty: f.positiveInt(lang, {
+                max: 10000,
+                name: "Confirmed shortage quantity",
+              }),
+              shortageUnitCostMinor: f
+                .minor(lang, { min: 1, name: "Unit purchase cost" })
+                .optional(),
+            })
+            .refine((it) => Boolean(it.medicineId) || Boolean(it.catalogRefId), {
+              message: "Confirmed shortage item must identify a medicine or catalog entry",
+            }),
+        )
+        .max(200)
+        .optional(),
       invoiceDiscountMinor: f
         .minor(lang, { min: 0, name: "Invoice discount" })
         .default(0),

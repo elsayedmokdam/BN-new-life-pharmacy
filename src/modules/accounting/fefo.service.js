@@ -128,6 +128,111 @@ export const allocateFefoBatches = async ({
 };
 
 /**
+ * Atomically allocates UP TO `requestedQty` across non-expired active batches ordered by FEFO.
+ * Used exclusively by the Owner-confirmed out-of-stock sales path:
+ * - Deducts ONLY real available stock (never creates negative remainingQuantity)
+ * - Never fabricates batches for the shortage portion
+ * - Returns exact `{ allocations, fulfilledQuantity, shortageQuantity }`
+ */
+export const allocateFefoBatchesUpToAvailable = async ({
+  session,
+  ownerId,
+  branchId,
+  medicineId,
+  medicineName,
+  requestedQty,
+  timezone = BUSINESS_TIMEZONE,
+}) => {
+  const todayStart = startOfTodayUtc(timezone);
+
+  const batches = await StockBatchModel.find({
+    ownerId,
+    branchId,
+    medicineId,
+    status: BatchStatusEnum.ACTIVE,
+    remainingQuantity: { $gt: 0 },
+    expiryDate: { $gt: todayStart },
+  })
+    .sort({ expiryDate: 1, createdAt: 1, _id: 1 })
+    .session(session);
+
+  let remaining = requestedQty;
+  const allocations = [];
+
+  for (const batch of batches) {
+    if (remaining <= 0) break;
+    let take = Math.min(batch.remainingQuantity, remaining);
+    let updated = await StockBatchModel.findOneAndUpdate(
+      {
+        _id: batch._id,
+        remainingQuantity: { $gte: take },
+        status: BatchStatusEnum.ACTIVE,
+      },
+      {
+        $inc: { remainingQuantity: -take },
+        ...(batch.remainingQuantity - take === 0
+          ? { $set: { status: BatchStatusEnum.DEPLETED } }
+          : {}),
+      },
+      { new: true, session },
+    );
+
+    if (!updated) {
+      // Re-check live batch inside session if another concurrent transaction just consumed part of it
+      const fresh = await StockBatchModel.findOne({
+        _id: batch._id,
+        status: BatchStatusEnum.ACTIVE,
+        remainingQuantity: { $gt: 0 },
+      }).session(session);
+      if (!fresh) continue;
+      take = Math.min(fresh.remainingQuantity, remaining);
+      updated = await StockBatchModel.findOneAndUpdate(
+        {
+          _id: fresh._id,
+          remainingQuantity: { $gte: take },
+          status: BatchStatusEnum.ACTIVE,
+        },
+        {
+          $inc: { remainingQuantity: -take },
+          ...(fresh.remainingQuantity - take === 0
+            ? { $set: { status: BatchStatusEnum.DEPLETED } }
+            : {}),
+        },
+        { new: true, session },
+      );
+      if (!updated) {
+        throw BadRequestException({
+          message: `Concurrent stock update for ${medicineName ?? "medicine"}, please retry`,
+        });
+      }
+    }
+
+    allocations.push({
+      batchId: batch._id,
+      batchNumber: batch.batchNumber,
+      expiryDate: batch.expiryDate,
+      quantity: take,
+      unitCostMinor: batch.effectiveUnitCostMinor,
+      effectiveUnitCostMinor: batch.effectiveUnitCostMinor,
+      unitPurchasePriceMinor: batch.unitPurchasePriceMinor,
+      supplierId: batch.supplierId ?? null,
+      purchaseInvoiceId: batch.purchaseInvoiceId ?? null,
+      sellingPriceSnapshotMinor: batch.sellingPriceSnapshotMinor ?? null,
+      purchaseDiscountPctBps: batch.purchaseDiscountPctBps ?? null,
+      purchaseDiscountRank: batch.purchaseDiscountRank ?? null,
+    });
+    remaining -= take;
+  }
+
+  const fulfilledQuantity = requestedQty - remaining;
+  return {
+    allocations,
+    fulfilledQuantity,
+    shortageQuantity: remaining,
+  };
+};
+
+/**
  * Read-only FEFO batch allocation preview using the EXACT same eligibility criteria
  * as `allocateFefoBatches` (active, remainingQuantity > 0, non-expired, earliest expiry first).
  * NEVER mutates stock or batches.

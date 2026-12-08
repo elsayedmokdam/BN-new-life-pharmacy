@@ -3,7 +3,12 @@ import { DB_URI } from "../config.js";
 import * as models from "./models/index.js";
 
 export const connectDB = async () => {
-  await mongoose.connect(DB_URI);
+  await mongoose.connect(DB_URI, {
+    maxPoolSize: Number(process.env.DB_MAX_POOL_SIZE) || 20,
+    serverSelectionTimeoutMS: 10_000,
+    connectTimeoutMS: 10_000,
+    socketTimeoutMS: 45_000,
+  });
   console.log("Database Connected Successfully ✅");
 
   const hello = await mongoose.connection.db.admin().command({ hello: 1 });

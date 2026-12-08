@@ -88,6 +88,7 @@ const employeeAdjustmentSchema = new mongoose.Schema(
 );
 
 employeeAdjustmentSchema.index({ ownerId: 1, status: 1, createdAt: -1 });
+employeeAdjustmentSchema.index({ ownerId: 1, status: 1, linkedPayrollPaymentId: 1 });
 employeeAdjustmentSchema.index({ ownerId: 1, employeeId: 1, effectiveDate: -1 });
 employeeAdjustmentSchema.index(
   { linkedExpenseId: 1 },

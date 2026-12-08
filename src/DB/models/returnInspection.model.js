@@ -29,13 +29,24 @@ const returnInspectionSchema = new mongoose.Schema(
     medicineId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "medicines",
-      required: true,
+      default: null,
+    },
+    catalogRefId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "medicine_catalog",
+      default: null,
     },
     targetBatchId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "stock_batches",
     },
     quantity: { type: Number, required: true, min: 1, validate: Number.isInteger },
+    restockableQuantity: {
+      type: Number,
+      default: null,
+      min: 0,
+      validate: (v) => v === null || v === undefined || Number.isInteger(v),
+    },
     unitCostMinor: { type: Number, required: true, min: 0, validate: Number.isInteger },
     status: {
       type: String,
@@ -55,6 +66,7 @@ const returnInspectionSchema = new mongoose.Schema(
 );
 
 returnInspectionSchema.index({ ownerId: 1, branchId: 1, status: 1, createdAt: -1 });
+returnInspectionSchema.index({ ownerId: 1, status: 1, inspectedAt: -1 });
 returnInspectionSchema.index({ salesReturnId: 1 });
 
 export const ReturnInspectionModel =

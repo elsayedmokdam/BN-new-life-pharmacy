@@ -108,8 +108,7 @@ router.post(
 
 router.post(
   "/import",
-  authorization(RoleEnum.SUPER_ADMIN, RoleEnum.OWNER),
-  subscriptionGuard({ write: true }),
+  authorization(RoleEnum.SUPER_ADMIN),
   optionalJsonFile,
   validation(importReferenceCatalogSchema),
   async (req, res) => {

@@ -192,14 +192,15 @@ export const buildDailyClosingData = async (
     }
   }
 
-  let cashExpensesMinor = 0;
+  let grossCashExpensesMinor = 0;
+  let expenseVoidReversalsMinor = 0;
   let cashDepositsMinor = 0;
   let cashWithdrawalsMinor = 0;
   for (const tx of cashTxs) {
     if (tx.type === CashTransactionTypeEnum.EXPENSE)
-      cashExpensesMinor += tx.amountMinor;
+      grossCashExpensesMinor += tx.amountMinor;
     else if (tx.type === CashTransactionTypeEnum.EXPENSE_VOID_REVERSAL)
-      cashExpensesMinor = Math.max(0, cashExpensesMinor - tx.amountMinor);
+      expenseVoidReversalsMinor += tx.amountMinor;
     else if (
       tx.type === CashTransactionTypeEnum.SUPPLIER_PAYMENT ||
       tx.type === CashTransactionTypeEnum.EMPLOYEE_PAYROLL ||
@@ -211,6 +212,14 @@ export const buildDailyClosingData = async (
       tx.type === CashTransactionTypeEnum.EMPLOYEE_RECOVERY
     )
       cashDepositsMinor += tx.amountMinor;
+  }
+  const cashExpensesMinor = Math.max(
+    0,
+    grossCashExpensesMinor - expenseVoidReversalsMinor,
+  );
+  // If a prior-day expense was voided today (reversals > today's gross expenses), the excess returned cash to the drawer
+  if (expenseVoidReversalsMinor > grossCashExpensesMinor) {
+    cashDepositsMinor += expenseVoidReversalsMinor - grossCashExpensesMinor;
   }
 
   const effectiveOpeningCash =

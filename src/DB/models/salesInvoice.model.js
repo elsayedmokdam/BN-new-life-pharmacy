@@ -167,6 +167,13 @@ const salesInvoiceSchema = new mongoose.Schema(
     },
     stockDeducted: { type: Boolean, default: true },
     stockDeductedAt: { type: Date, default: null },
+    hasOutOfStockItems: { type: Boolean, default: false },
+    outOfStockApprovedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "users",
+      default: null,
+    },
+    outOfStockConfirmedAt: { type: Date, default: null },
     dispatchedAt: { type: Date, default: null },
     dispatchedBy: {
       type: mongoose.Schema.Types.ObjectId,

@@ -23,9 +23,9 @@ const medicineCatalogSchema = new mongoose.Schema(
     },
     nameEn: {
       type: String,
-      required: true,
       trim: true,
       maxlength: 250,
+      default: "",
     },
     nameAr: {
       type: String,
@@ -35,9 +35,15 @@ const medicineCatalogSchema = new mongoose.Schema(
     },
     normalizedName: {
       type: String,
-      required: true,
       trim: true,
       lowercase: true,
+      default: "",
+    },
+    scientificName: {
+      type: String,
+      trim: true,
+      maxlength: 250,
+      default: "",
     },
     activeIngredient: {
       type: String,
@@ -51,7 +57,19 @@ const medicineCatalogSchema = new mongoose.Schema(
       maxlength: 250,
       default: "",
     },
+    route: {
+      type: String,
+      trim: true,
+      maxlength: 100,
+      default: "",
+    },
     dosageForm: {
+      type: String,
+      trim: true,
+      maxlength: 100,
+      default: "",
+    },
+    packageSize: {
       type: String,
       trim: true,
       maxlength: 100,
@@ -118,12 +136,27 @@ const medicineCatalogSchema = new mongoose.Schema(
       min: 0,
       validate: Number.isInteger,
     },
-    // Non-unique normalized barcode because reference dataset contains 398 colliding barcodes
+    // Non-unique normalized barcode because imported reference dataset contains 398 colliding barcodes
     barcode: {
       type: String,
       trim: true,
       maxlength: 64,
       default: null,
+    },
+    // Canonical normalized string preserving leading zeros (never numeric)
+    normalizedBarcode: {
+      type: String,
+      trim: true,
+      maxlength: 64,
+      default: null,
+    },
+    // Set ONLY on auto-contributed / manual records so unique partial index prevents concurrent duplicates
+    // while staying 100% compatible with colliding barcodes in imported eg_drugs_json datasets.
+    contributedUniqueBarcode: {
+      type: String,
+      trim: true,
+      maxlength: 64,
+      default: undefined,
     },
     rawBarcode: {
       type: String,
@@ -152,6 +185,28 @@ const medicineCatalogSchema = new mongoose.Schema(
       type: Boolean,
       default: false,
     },
+    verificationStatus: {
+      type: String,
+      enum: ["verified", "pending", "incomplete", "conflict_review"],
+      default: "verified",
+    },
+    dataCompleteness: {
+      type: String,
+      enum: ["complete", "partial", "barcode_only"],
+      default: "complete",
+    },
+    conflictFlagged: {
+      type: Boolean,
+      default: false,
+    },
+    conflictNotes: {
+      type: [String],
+      default: [],
+    },
+    lastSyncedAt: {
+      type: Date,
+      default: null,
+    },
     rawRecord: {
       type: mongoose.Schema.Types.Mixed,
       default: null,
@@ -171,9 +226,19 @@ const medicineCatalogSchema = new mongoose.Schema(
 
 // Idempotent source uniqueness key
 medicineCatalogSchema.index({ source: 1, sourceId: 1 }, { unique: true });
+// Atomic uniqueness for auto-contributed/manual barcode records (compatible with legacy imported collisions)
+medicineCatalogSchema.index(
+  { contributedUniqueBarcode: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { contributedUniqueBarcode: { $type: "string" } },
+  },
+);
 // Fast non-unique barcode lookup indexes
 medicineCatalogSchema.index({ barcode: 1 });
+medicineCatalogSchema.index({ normalizedBarcode: 1 });
 medicineCatalogSchema.index({ barcodes: 1 });
+medicineCatalogSchema.index({ verificationStatus: 1, conflictFlagged: 1 });
 // Fast bilingual & OCR matching indexes
 medicineCatalogSchema.index({ normalizedName: 1 });
 medicineCatalogSchema.index({ nameAr: 1 });
