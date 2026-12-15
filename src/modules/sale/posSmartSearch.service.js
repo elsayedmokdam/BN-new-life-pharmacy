@@ -18,6 +18,7 @@ import {
   StockBatchModel,
 } from "../../DB/models/index.js";
 import { assertBranchAccess } from "../../middleware/authorization.middleware.js";
+import { normalizeCatalogReadRecord } from "../catalog/catalog.parser.js";
 import {
   evaluateNearExpiry,
   startOfTodayUtc,
@@ -186,15 +187,20 @@ const queryReferenceCatalog = async (q, limit = 12) => {
     "strength",
     "dosageForm",
     "manufacturer",
+    "name",
+    "arabic",
+    "active",
+    "company",
   ]);
   if (!clause) return [];
 
-  const rows = await MedicineCatalogModel.find(clause)
+  const rawRows = await MedicineCatalogModel.find(clause)
     .select(
-      "nameEn nameAr activeIngredient strength dosageForm manufacturer referencePriceMinor barcode isStripBased stripsPerPack packagingType category",
+      "nameEn nameAr activeIngredient strength dosageForm manufacturer referencePriceMinor barcode isStripBased stripsPerPack packagingType category name arabic active company price units description",
     )
     .limit(limit)
     .lean();
+  const rows = rawRows.map(normalizeCatalogReadRecord);
 
   setCachedCatalogMatches(normalizedKey, rows);
   return rows;

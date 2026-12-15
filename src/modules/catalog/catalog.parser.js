@@ -56,6 +56,158 @@ const extractDosageForm = (name) => {
 };
 
 /**
+ * Safely repairs classic UTF-8-decoded-as-Latin-1 mojibake in Arabic text
+ * (e.g. "Ø³ÙŠÙØªØ±ÙŠØ§ÙƒØ³ÙˆÙ†" -> "سيفترياكسون") without ever altering
+ * valid UTF-8 Arabic or English strings.
+ */
+export const repairArabicMojibake = (raw) => {
+  const s = String(raw ?? "");
+  if (!s) return "";
+  // Only attempt repair if the string contains typical Latin-1 UTF-8 Arabic lead bytes
+  // (0xD8 = Ø, 0xD9 = Ù, 0xD7 = ×, 0xDB = Û) and no characters > 0xFF
+  if (!/[ØÙ][\x80-\xBF]/.test(s)) return s;
+  for (let i = 0; i < s.length; i++) {
+    if (s.charCodeAt(i) > 0xff) return s;
+  }
+  try {
+    const decoded = Buffer.from(s, "latin1").toString("utf8");
+    if (!decoded || decoded.includes("\uFFFD")) return s;
+    // Accept decoded text only when it actually contains valid Arabic Unicode characters
+    if (/[\u0600-\u06FF]/.test(decoded)) {
+      return decoded;
+    }
+  } catch {
+    /* keep original */
+  }
+  return s;
+};
+
+/**
+ * Normalizes a lean document read from `medicine_catalog` so both canonically imported
+ * records AND legacy raw `eg_drugs.json` records (e.g. direct mongoimport) expose the
+ * exact `ReferenceCatalogEntry` contract consistently.
+ */
+export const normalizeCatalogReadRecord = (doc) => {
+  if (!doc || typeof doc !== "object") return doc;
+
+  const hasLegacyRawFields =
+    doc.name !== undefined ||
+    doc.arabic !== undefined ||
+    doc.active !== undefined ||
+    doc.company !== undefined ||
+    doc.price !== undefined ||
+    doc.oldprice !== undefined ||
+    doc.description !== undefined ||
+    doc.uses !== undefined ||
+    doc.barcode_valid !== undefined;
+
+  const rawNameEn = String(doc.nameEn || doc.name || "").trim();
+  const rawNameAr = repairArabicMojibake(String(doc.nameAr || doc.arabic || "").trim());
+  const displayName = rawNameEn || rawNameAr;
+
+  const activeIngredient = repairArabicMojibake(
+    String(doc.activeIngredient || doc.active || "").trim(),
+  );
+  const manufacturer = repairArabicMojibake(
+    String(doc.manufacturer || doc.company || "").trim(),
+  );
+  const dosageForm =
+    String(doc.dosageForm || "").trim() || extractDosageForm(displayName);
+  const strength =
+    String(doc.strength || "").trim() || extractStrength(displayName);
+  const category = repairArabicMojibake(
+    String(doc.category || doc.description || "").trim(),
+  );
+  const usesAr = repairArabicMojibake(
+    String(doc.usesAr || doc.uses || "").trim(),
+  ).slice(0, 4000);
+
+  const unitsPerPackage =
+    typeof doc.unitsPerPackage === "number" && doc.unitsPerPackage >= 1
+      ? doc.unitsPerPackage
+      : Math.max(1, parseInt(String(doc.units ?? "1"), 10) || 1);
+
+  const referencePriceMinor =
+    typeof doc.referencePriceMinor === "number" && doc.referencePriceMinor > 0
+      ? doc.referencePriceMinor
+      : doc.price !== undefined && doc.price !== null && String(doc.price).trim() !== ""
+        ? parsePriceToMinor(doc.price)
+        : (doc.referencePriceMinor ?? 0);
+
+  const oldReferencePriceMinor =
+    typeof doc.oldReferencePriceMinor === "number" && doc.oldReferencePriceMinor > 0
+      ? doc.oldReferencePriceMinor
+      : doc.oldprice !== undefined && doc.oldprice !== null && String(doc.oldprice).trim() !== ""
+        ? parsePriceToMinor(doc.oldprice)
+        : (doc.oldReferencePriceMinor ?? 0);
+
+  const barcode =
+    doc.barcode !== undefined && doc.barcode !== null && String(doc.barcode).trim() !== ""
+      ? String(doc.barcode).trim()
+      : null;
+
+  const barcodes = Array.isArray(doc.barcodes) && doc.barcodes.length > 0
+    ? doc.barcodes.map((b) => String(b).trim()).filter(Boolean)
+    : barcode
+      ? [barcode]
+      : [];
+
+  const barcodeValidSource =
+    typeof doc.barcodeValidSource === "boolean"
+      ? doc.barcodeValidSource
+      : String(doc.barcode_valid ?? "") === "1";
+
+  const sourceId =
+    doc.sourceId !== undefined && doc.sourceId !== null
+      ? doc.sourceId
+      : doc.id !== undefined && doc.id !== null
+        ? Number(doc.id) || doc.id
+        : 0;
+
+  const sourceSlug = String(doc.sourceSlug || doc.slug || "").trim();
+
+  // Fast path: if record already has canonical fields/types and no mojibake changes, return doc as-is
+  if (
+    !hasLegacyRawFields &&
+    typeof doc.nameEn === "string" &&
+    typeof doc.referencePriceMinor === "number" &&
+    Array.isArray(doc.barcodes) &&
+    rawNameAr === (doc.nameAr ?? "") &&
+    usesAr === (doc.usesAr ?? "") &&
+    activeIngredient === (doc.activeIngredient ?? "") &&
+    manufacturer === (doc.manufacturer ?? "") &&
+    category === (doc.category ?? "") &&
+    dosageForm === (doc.dosageForm ?? "") &&
+    strength === (doc.strength ?? "")
+  ) {
+    return doc;
+  }
+
+  return {
+    ...doc,
+    source: doc.source || "eg_drugs_json",
+    sourceId,
+    sourceSlug,
+    nameEn: displayName,
+    nameAr: rawNameAr,
+    normalizedName: doc.normalizedName || normalizeReferenceText(displayName),
+    activeIngredient,
+    manufacturer,
+    dosageForm,
+    strength,
+    category,
+    usesAr,
+    unitsPerPackage,
+    referencePriceMinor,
+    oldReferencePriceMinor,
+    barcode,
+    rawBarcode: doc.rawBarcode || barcode || "",
+    barcodes,
+    barcodeValidSource,
+  };
+};
+
+/**
  * Pure parser & data-quality analyzer for `eg_drugs.json` (and compatible arrays).
  * Never mutates the database and never discards original JSON fields (`rawRecord`).
  */

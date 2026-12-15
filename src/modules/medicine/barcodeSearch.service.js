@@ -12,6 +12,7 @@ import {
   TenantMedicineSettingModel,
 } from "../../DB/models/index.js";
 import { assertBranchAccess } from "../../middleware/authorization.middleware.js";
+import { normalizeCatalogReadRecord } from "../catalog/catalog.parser.js";
 import { parseScannedBarcode } from "./barcode.parser.js";
 import {
   classifyMedicinePackaging,
@@ -273,7 +274,7 @@ export const searchBarcodesByPrefix = async (
           $or: [primaryClause, ...(catalogBarcodesClause ? [catalogBarcodesClause] : [])],
         })
           .select(
-            "sourceId nameEn nameAr activeIngredient manufacturer dosageForm strength unitsPerPackage isStripBased stripsPerPack packagingType referencePriceMinor barcode barcodes hasDuplicateBarcode",
+            "sourceId nameEn nameAr activeIngredient manufacturer dosageForm strength unitsPerPackage isStripBased stripsPerPack packagingType referencePriceMinor barcode barcodes hasDuplicateBarcode name arabic active company price oldprice units description uses",
           )
           .limit(fetchCap)
           .lean()
@@ -390,7 +391,8 @@ export const searchBarcodesByPrefix = async (
     tenantItems.push(formatTenantRow(med, alt.barcode, alt));
   }
 
-  const catalogItems = catalogDocs.map((c) => {
+  const catalogItems = catalogDocs.map((raw) => {
+    const c = normalizeCatalogReadRecord(raw);
     // Choose the best matching barcode from primary `barcode` or `barcodes[]`
     const allCodes = [c.barcode, ...(c.barcodes ?? [])].filter(Boolean);
     const bestCode =

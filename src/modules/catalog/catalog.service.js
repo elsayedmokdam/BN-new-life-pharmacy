@@ -37,7 +37,11 @@ import {
   classifyMedicinePackaging,
   normalizePackagingInput,
 } from "../medicine/packaging.util.js";
-import { normalizeReferenceText, parseEgDrugsRecords } from "./catalog.parser.js";
+import {
+  normalizeCatalogReadRecord,
+  normalizeReferenceText,
+  parseEgDrugsRecords,
+} from "./catalog.parser.js";
 import { validateScannerItemPricing } from "../accounting/costing.calc.js";
 import {
   CATALOG_SYNC_SOURCES,
@@ -157,6 +161,12 @@ export const searchReferenceCatalog = async (query) => {
       "dosageForm",
       "manufacturer",
       "category",
+      // Legacy raw eg_drugs.json fields (in case production DB contains unnormalized imports)
+      "name",
+      "arabic",
+      "active",
+      "company",
+      "description",
     ]);
     filter.$or = [
       ...(bcPrimary ? [bcPrimary] : []),
@@ -176,7 +186,13 @@ export const searchReferenceCatalog = async (query) => {
     MedicineCatalogModel.countDocuments(filter),
   ]);
 
-  return { count: rows.length, data: rows, meta: buildMeta({ ...p, total }) };
+  const normalizedRows = rows.map(normalizeCatalogReadRecord);
+
+  return {
+    count: normalizedRows.length,
+    data: normalizedRows,
+    meta: buildMeta({ ...p, total }),
+  };
 };
 
 /**
@@ -210,7 +226,8 @@ export const lookupUnifiedBarcode = async (rawCode, user, { branchId } = {}) => 
     }),
   ]);
 
-  const enrichedCatalogMatches = catalogMatches.map((m) => {
+  const enrichedCatalogMatches = catalogMatches.map((raw) => {
+    const m = normalizeCatalogReadRecord(raw);
     if (m.packagingType && m.stripsPerPack !== undefined && m.isStripBased !== undefined) {
       return m;
     }
@@ -293,10 +310,11 @@ export const matchReferenceCatalogForOcr = async ({
         .limit(10)
         .lean();
       if (hits.length) {
+        const normalizedHits = hits.map(normalizeCatalogReadRecord);
         return {
-          reliableMatch: hits.length === 1 ? hits[0] : null,
-          isAmbiguous: hits.length > 1,
-          matches: hits.map((h) => ({ ...h, score: 1.0, matchReason: "barcode" })),
+          reliableMatch: normalizedHits.length === 1 ? normalizedHits[0] : null,
+          isAmbiguous: normalizedHits.length > 1,
+          matches: normalizedHits.map((h) => ({ ...h, score: 1.0, matchReason: "barcode" })),
         };
       }
     }
@@ -316,17 +334,24 @@ export const matchReferenceCatalogForOcr = async ({
   const orClauses = [];
   if (firstToken) {
     const rx = new RegExp(escapeRegex(firstToken), "i");
-    orClauses.push({ normalizedName: rx }, { nameAr: rx }, { nameEn: rx });
+    orClauses.push(
+      { normalizedName: rx },
+      { nameAr: rx },
+      { nameEn: rx },
+      { name: rx },
+      { arabic: rx },
+    );
   }
   if (activeToken) {
     const rx = new RegExp(escapeRegex(activeToken), "i");
-    orClauses.push({ activeIngredient: rx });
+    orClauses.push({ activeIngredient: rx }, { active: rx });
   }
 
-  const rows = await MedicineCatalogModel.find({ $or: orClauses })
+  const rawRows = await MedicineCatalogModel.find({ $or: orClauses })
     .select("-rawRecord")
     .limit(20)
     .lean();
+  const rows = rawRows.map(normalizeCatalogReadRecord);
 
   if (!rows.length) {
     return { reliableMatch: null, isAmbiguous: false, matches: [] };
@@ -701,10 +726,13 @@ export const confirmAndLinkCatalogMedicine = async (input, user, ip) => {
     units: 1,
   });
   if (input.catalogRefId) {
-    const refDoc = await MedicineCatalogModel.findById(input.catalogRefId)
-      .select("nameEn nameAr dosageForm unitsPerPackage isStripBased stripsPerPack packagingType")
+    const rawRefDoc = await MedicineCatalogModel.findById(input.catalogRefId)
+      .select(
+        "nameEn nameAr dosageForm unitsPerPackage isStripBased stripsPerPack packagingType name arabic units",
+      )
       .lean();
-    if (refDoc) {
+    if (rawRefDoc) {
+      const refDoc = normalizeCatalogReadRecord(rawRefDoc);
       catalogDefaults = classifyMedicinePackaging({
         nameEn: refDoc.nameEn,
         nameAr: refDoc.nameAr,
