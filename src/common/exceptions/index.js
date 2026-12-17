@@ -7,8 +7,11 @@ export const AppException = ({
 
 const make =
   (status, defaultMessage) =>
-  ({ message = defaultMessage, issues = {} } = {}) =>
-    AppException({ message, options: { cause: { status, issues } } });
+  ({ message = defaultMessage, issues = {}, code = undefined, details = undefined } = {}) =>
+    AppException({
+      message,
+      options: { cause: { status, issues, ...(code ? { code } : {}), ...(details ? { details } : {}) } },
+    });
 
 export const BadRequestException = make(400, "Bad Request");
 export const UnauthorizedException = make(401, "Unauthorized");

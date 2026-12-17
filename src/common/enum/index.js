@@ -784,6 +784,13 @@ export const ActivityActionEnum = {
   WHATSAPP_DISCONNECTED: "whatsapp_disconnected",
   WHATSAPP_CONNECTION_FAILED: "whatsapp_connection_failed",
   WHATSAPP_TEMPLATES_UPDATED: "whatsapp_templates_updated",
+  GEOFENCE_VERIFIED: "geofence_verified",
+  GEOFENCE_LOGIN_BLOCKED: "geofence_login_blocked",
+  GEOFENCE_ACCESS_DENIED: "geofence_access_denied",
+  GEOFENCE_LOCATION_INVALID: "geofence_location_invalid",
+  GEOFENCE_PERMISSION_DENIED: "geofence_permission_denied",
+  GEOFENCE_CONFIG_UPDATED: "geofence_config_updated",
+  GEOFENCE_CONFIG_UNAUTHORIZED: "geofence_config_unauthorized",
   SETTINGS_UPDATED: "settings_updated",
 };
 

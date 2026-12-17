@@ -48,6 +48,10 @@ import {
 import { getLatestTenantSubscription } from "../../middleware/subscription.middleware.js";
 import { resolveTenantBranding } from "../settings/branding.service.js";
 import { getOwnerWorkspaceVisibility } from "../settings/workspaceVisibility.service.js";
+import {
+  sanitizeBranchForRole,
+  verifyUserGeofenceAccess,
+} from "../geofence/geofence.service.js";
 
 const INVALID_CREDENTIALS = "Invalid login credentials";
 const INVALID_OTP = "Invalid or expired verification code";
@@ -235,7 +239,7 @@ const challengeResponse = (user, otp) => ({
   resendAvailableInSeconds: OTP_RESEND_COOLDOWN,
 });
 
-export const login = async ({ email, password }, { ip, userAgent }) => {
+export const login = async ({ email, password, location }, { ip, userAgent }) => {
   const user = await UserModel.findOne({ email }).select("+passwordHash");
 
   if (!user) {
@@ -308,6 +312,29 @@ export const login = async ({ email, password }, { ip, userAgent }) => {
         message: "Pharmacy owner account is currently inactive",
       });
     }
+
+    // Server-enforced Geofencing check BEFORE creating any OTP challenge or session
+    try {
+      await verifyUserGeofenceAccess({
+        user,
+        reportedLocation: location ?? null,
+        context: "login",
+        ip,
+        userAgent,
+        throwOnDeny: true,
+      });
+    } catch (geoErr) {
+      await recordLoginAttempt({
+        userId: user._id,
+        ownerId: user.ownerId ?? null,
+        email: user.email,
+        success: false,
+        reason: geoErr.cause?.code || "geofence_blocked",
+        ip,
+        userAgent,
+      });
+      throw geoErr;
+    }
   }
 
   await UserModel.updateOne(
@@ -323,7 +350,10 @@ export const login = async ({ email, password }, { ip, userAgent }) => {
   return createSessionForUser(user, { ip, userAgent });
 };
 
-export const verifyOtp = async ({ challengeId, otp }, { ip, userAgent }) => {
+export const verifyOtp = async (
+  { challengeId, otp, location },
+  { ip, userAgent },
+) => {
   const doc = await OtpModel.findById(challengeId);
   const now = new Date();
   if (!doc || doc.purpose !== "login" || doc.usedAt || doc.expiresAt <= now)
@@ -357,15 +387,49 @@ export const verifyOtp = async ({ challengeId, otp }, { ip, userAgent }) => {
     throw UnauthorizedException({ message: INVALID_OTP });
   }
 
+  const user = await UserModel.findById(doc.userId).lean();
+  if (!user || user.status !== UserStatusEnum.ACTIVE)
+    throw ForbiddenException({ message: "This account has been deactivated" });
+
+  if (user.role === RoleEnum.STAFF) {
+    const owner = await UserModel.findById(user.ownerId)
+      .select("status")
+      .lean();
+    if (!owner || owner.status !== UserStatusEnum.ACTIVE) {
+      throw ForbiddenException({
+        message: "Pharmacy owner account is currently inactive",
+      });
+    }
+
+    // Validate Geofencing BEFORE consuming the single-use OTP so location-prompt retries succeed
+    try {
+      await verifyUserGeofenceAccess({
+        user,
+        reportedLocation: location ?? null,
+        context: "login",
+        ip,
+        userAgent,
+        throwOnDeny: true,
+      });
+    } catch (geoErr) {
+      await recordLoginAttempt({
+        userId: user._id,
+        ownerId: user.ownerId ?? null,
+        email: user.email,
+        success: false,
+        reason: geoErr.cause?.code || "geofence_blocked",
+        ip,
+        userAgent,
+      });
+      throw geoErr;
+    }
+  }
+
   const claimed = await OtpModel.findOneAndUpdate(
     { _id: doc._id, usedAt: { $exists: false }, expiresAt: { $gt: now } },
     { usedAt: now },
   );
   if (!claimed) throw UnauthorizedException({ message: INVALID_OTP });
-
-  const user = await UserModel.findById(doc.userId).lean();
-  if (!user || user.status !== UserStatusEnum.ACTIVE)
-    throw ForbiddenException({ message: "This account has been deactivated" });
 
   return createSessionForUser(user, { ip, userAgent });
 };
@@ -429,6 +493,7 @@ export const me = async (user) => {
       .sort({ name: 1 })
       .lean();
   }
+  branches = branches.map((b) => sanitizeBranchForRole(b, user.role));
 
   let subscription = null;
   let pharmacyProfile = null;

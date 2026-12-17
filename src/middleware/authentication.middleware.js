@@ -11,10 +11,13 @@ import {
   StaffPharmacyModel,
   UserModel,
 } from "../DB/models/index.js";
+import { geofenceMiddleware } from "./geofence.middleware.js";
 
 const EXPIRED = "Session expired, please login again";
 
-export const authenticationMiddleware = () => async (req, res, next) => {
+export const authenticationMiddleware =
+  ({ skipGeofence = false } = {}) =>
+  async (req, res, next) => {
   const header = req.headers.authorization ?? "";
   const [scheme, token] = header.split(" ");
   if (scheme !== "Bearer" || !token)
@@ -90,5 +93,9 @@ export const authenticationMiddleware = () => async (req, res, next) => {
     assignedBranchIds,
   };
   req.session = session;
-  next();
+
+  if (!skipGeofence && req.user.role === RoleEnum.STAFF) {
+    return geofenceMiddleware({ context: "api" })(req, res, next);
+  }
+  return next();
 };

@@ -40,6 +40,8 @@ export const globalErrorHandler = (err, req, res, next) => {
   return res.status(status).json({
     message,
     status,
+    code: err.cause?.code || undefined,
+    details: err.cause?.details || undefined,
     requestId: req.requestId || undefined,
     issues:
       err.cause?.issues && Object.keys(err.cause.issues).length

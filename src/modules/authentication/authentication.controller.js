@@ -10,15 +10,22 @@ import {
 import {
   changePasswordSchema,
   forgotPasswordSchema,
+  geofenceEventSchema,
   loginSchema,
   resendOtpSchema,
   resendPasswordResetOtpSchema,
   resetPasswordSchema,
   updateProfileSchema,
+  verifyGeofenceSchema,
   verifyOtpSchema,
   verifyPasswordResetOtpSchema,
 } from "../../schema/auth/auth.schema.js";
 import { idSchema } from "../../schema/common/common.schema.js";
+import {
+  extractLocationFromRequest,
+  logClientGeofenceEvent,
+  verifyUserGeofenceAccess,
+} from "../geofence/geofence.service.js";
 import {
   changePassword,
   forgotPassword,
@@ -45,10 +52,15 @@ const strict = generateRateLimiter({
 });
 
 router.post("/login", strict, validation(loginSchema), async (req, res) => {
-  const data = await login(req.validated.body, {
-    ip: req.ip,
-    userAgent: req.get("user-agent"),
-  });
+  const location =
+    req.validated.body.location ?? extractLocationFromRequest(req);
+  const data = await login(
+    { ...req.validated.body, location },
+    {
+      ip: req.ip,
+      userAgent: req.get("user-agent"),
+    },
+  );
   return successResponse({
     res,
     data,
@@ -63,10 +75,15 @@ router.post(
   strict,
   validation(verifyOtpSchema),
   async (req, res) => {
-    const data = await verifyOtp(req.validated.body, {
-      ip: req.ip,
-      userAgent: req.get("user-agent"),
-    });
+    const location =
+      req.validated.body.location ?? extractLocationFromRequest(req);
+    const data = await verifyOtp(
+      { ...req.validated.body, location },
+      {
+        ip: req.ip,
+        userAgent: req.get("user-agent"),
+      },
+    );
     return successResponse({ res, data, message: "Login successful" });
   },
 );
@@ -141,13 +158,67 @@ router.post(
   },
 );
 
-router.post("/logout", authentication(), async (req, res) => {
-  await logout(req, req.ip);
-  return successResponse({ res, message: "Logout successful" });
-});
+router.post(
+  "/logout",
+  authentication({ skipGeofence: true }),
+  async (req, res) => {
+    await logout(req, req.ip);
+    return successResponse({ res, message: "Logout successful" });
+  },
+);
 
-router.get("/me", authentication(), async (req, res) =>
-  successResponse({ res, data: await me(req.user) }),
+router.get(
+  "/me",
+  authentication({ skipGeofence: true }),
+  async (req, res) => successResponse({ res, data: await me(req.user) }),
+);
+
+router.post(
+  "/geofence/verify",
+  authentication({ skipGeofence: true }),
+  validation(verifyGeofenceSchema),
+  async (req, res) => {
+    const location =
+      req.validated.body.location ?? extractLocationFromRequest(req);
+    const result = await verifyUserGeofenceAccess({
+      user: req.user,
+      reportedLocation: location,
+      targetBranchId: req.validated.body.branchId ?? null,
+      context: "session_monitor",
+      ip: req.ip,
+      userAgent: req.get("user-agent"),
+      throwOnDeny: false,
+    });
+    return successResponse({
+      res,
+      data: {
+        allowed: result.allowed,
+        exempt: result.exempt,
+        geofenceActive: result.geofenceActive,
+        code: result.code,
+        message: result.message,
+        checkedBranchId: result.checkedBranchId,
+        verifiedAt: new Date().toISOString(),
+      },
+    });
+  },
+);
+
+router.post(
+  "/geofence/event",
+  authentication({ skipGeofence: true }),
+  validation(geofenceEventSchema),
+  async (req, res) => {
+    await logClientGeofenceEvent({
+      user: req.user,
+      eventType: req.validated.body.eventType,
+      reason: req.validated.body.reason,
+      branchId: req.validated.body.branchId ?? null,
+      ip: req.ip,
+      userAgent: req.get("user-agent"),
+    });
+    return successResponse({ res, message: "Geofence event recorded" });
+  },
 );
 
 router.patch(

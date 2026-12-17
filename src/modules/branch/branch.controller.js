@@ -13,15 +13,18 @@ import {
   compareBranchesSchema,
   createBranchSchema,
   listBranchesSchema,
+  updateBranchGeofenceSchema,
   updateBranchSchema,
 } from "../../schema/branch/branch.schema.js";
 import {
   compareBranches,
   createBranch,
   getBranch,
+  getBranchGeofence,
   listBranches,
   setBranchStatus,
   updateBranch,
+  updateBranchGeofence,
 } from "./branch.service.js";
 
 const router = Router();
@@ -62,6 +65,30 @@ router.get("/:id", validation(branchIdSchema), async (req, res) =>
     res,
     data: await getBranch(req.validated.params.id, req.user),
   }),
+);
+
+router.get("/:id/geofence", validation(branchIdSchema), async (req, res) =>
+  successResponse({
+    res,
+    data: await getBranchGeofence(req.validated.params.id, req.user, req.ip),
+  }),
+);
+
+router.patch(
+  "/:id/geofence",
+  subscriptionGuard({ write: true }),
+  validation(updateBranchGeofenceSchema),
+  async (req, res) =>
+    successResponse({
+      res,
+      message: "Branch geofencing updated",
+      data: await updateBranchGeofence(
+        req.validated.params.id,
+        req.validated.body,
+        req.user,
+        req.ip,
+      ),
+    }),
 );
 
 router.patch(

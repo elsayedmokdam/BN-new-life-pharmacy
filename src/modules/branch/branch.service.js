@@ -5,10 +5,20 @@ import {
   ShiftStatusEnum,
 } from "../../common/enum/index.js";
 import {
+  BadRequestException,
   ConflictException,
   ForbiddenException,
   NotFoundException,
 } from "../../common/exceptions/index.js";
+import {
+  GEOFENCE_DEFAULT_RADIUS_METERS,
+  GEOFENCE_MAX_RADIUS_METERS,
+  GEOFENCE_MIN_RADIUS_METERS,
+} from "../../config.js";
+import {
+  isValidCoordinatePair,
+  sanitizeBranchForRole,
+} from "../geofence/geofence.service.js";
 import { logActivity } from "../../common/services/activity.service.js";
 import {
   buildMeta,
@@ -72,7 +82,7 @@ export const listBranches = async (query, user) => {
   const data = branches.map((b) => {
     const sh = shMap.get(String(b._id));
     return {
-      ...b,
+      ...sanitizeBranchForRole(b, user.role),
       staffCount: scMap.get(String(b._id)) ?? 0,
       hasOpenShift: !!sh,
       activeShift: sh
@@ -94,7 +104,170 @@ export const getBranch = async (id, user) => {
     ownerId: user.ownerId,
     branchId: branch._id,
   });
-  return { ...branch, staffCount };
+  return { ...sanitizeBranchForRole(branch, user.role), staffCount };
+};
+
+const normalizeGeofencePatch = (input, existingBranch = null) => {
+  const nextEnabled =
+    input.geofenceEnabled !== undefined
+      ? Boolean(input.geofenceEnabled)
+      : Boolean(existingBranch?.geofenceEnabled);
+
+  let nextLocation = existingBranch?.location
+    ? {
+        latitude: existingBranch.location.latitude ?? null,
+        longitude: existingBranch.location.longitude ?? null,
+      }
+    : { latitude: null, longitude: null };
+
+  if (input.location === null) {
+    nextLocation = { latitude: null, longitude: null };
+  } else if (input.location && typeof input.location === "object") {
+    nextLocation = {
+      latitude: Number(input.location.latitude),
+      longitude: Number(input.location.longitude),
+    };
+  }
+
+  const nextRadius =
+    input.allowedRadius !== undefined
+      ? Number(input.allowedRadius)
+      : (existingBranch?.allowedRadius ?? GEOFENCE_DEFAULT_RADIUS_METERS);
+
+  if (
+    !Number.isFinite(nextRadius) ||
+    nextRadius < GEOFENCE_MIN_RADIUS_METERS ||
+    nextRadius > GEOFENCE_MAX_RADIUS_METERS
+  ) {
+    throw BadRequestException({
+      message: `Allowed radius must be between ${GEOFENCE_MIN_RADIUS_METERS} and ${GEOFENCE_MAX_RADIUS_METERS} meters`,
+    });
+  }
+
+  if (
+    nextLocation.latitude !== null ||
+    nextLocation.longitude !== null
+  ) {
+    if (!isValidCoordinatePair(nextLocation.latitude, nextLocation.longitude)) {
+      throw BadRequestException({
+        message: "Valid latitude (-90..90) and longitude (-180..180) are required",
+      });
+    }
+  }
+
+  if (
+    nextEnabled &&
+    !isValidCoordinatePair(nextLocation.latitude, nextLocation.longitude)
+  ) {
+    throw BadRequestException({
+      message: "Branch coordinates must be set before enabling geofencing",
+    });
+  }
+
+  return {
+    location: nextLocation,
+    allowedRadius: Math.round(nextRadius),
+    geofenceEnabled: nextEnabled,
+  };
+};
+
+export const getBranchGeofence = async (id, user, ip) => {
+  if (user.role !== RoleEnum.OWNER) {
+    await logActivity({
+      userId: user._id,
+      ownerId: user.ownerId ?? null,
+      branchId: id,
+      action: ActivityActionEnum.GEOFENCE_CONFIG_UNAUTHORIZED,
+      entityType: "branch",
+      entityId: id,
+      reason: "non_owner_read_geofence_config",
+      ip,
+    });
+    throw ForbiddenException({
+      message: "Only the Pharmacy Owner can view or manage branch geofencing configuration",
+    });
+  }
+
+  const branch = await PharmacyModel.findOne({
+    _id: id,
+    ownerId: user.ownerId,
+  })
+    .select("_id name address status location allowedRadius geofenceEnabled updatedAt")
+    .lean();
+  if (!branch) throw NotFoundException({ message: "Branch not found" });
+
+  return {
+    branchId: branch._id,
+    branchName: branch.name,
+    address: branch.address,
+    status: branch.status,
+    ...sanitizeBranchForRole(branch, user.role),
+    limits: {
+      minRadiusMeters: GEOFENCE_MIN_RADIUS_METERS,
+      maxRadiusMeters: GEOFENCE_MAX_RADIUS_METERS,
+      defaultRadiusMeters: GEOFENCE_DEFAULT_RADIUS_METERS,
+    },
+  };
+};
+
+export const updateBranchGeofence = async (id, input, user, ip) => {
+  if (user.role !== RoleEnum.OWNER) {
+    await logActivity({
+      userId: user._id,
+      ownerId: user.ownerId ?? null,
+      branchId: id,
+      action: ActivityActionEnum.GEOFENCE_CONFIG_UNAUTHORIZED,
+      entityType: "branch",
+      entityId: id,
+      reason: "non_owner_update_geofence_config",
+      ip,
+    });
+    throw ForbiddenException({
+      message: "Only the Pharmacy Owner can modify branch geofencing configuration",
+    });
+  }
+
+  const branch = await PharmacyModel.findOne({
+    _id: id,
+    ownerId: user.ownerId,
+  });
+  if (!branch) throw NotFoundException({ message: "Branch not found" });
+
+  const oldValues = {
+    geofenceEnabled: Boolean(branch.geofenceEnabled),
+    allowedRadius: branch.allowedRadius ?? GEOFENCE_DEFAULT_RADIUS_METERS,
+    hasCoordinates: isValidCoordinatePair(
+      branch.location?.latitude,
+      branch.location?.longitude,
+    ),
+  };
+
+  const normalized = normalizeGeofencePatch(input, branch);
+  branch.location = normalized.location;
+  branch.allowedRadius = normalized.allowedRadius;
+  branch.geofenceEnabled = normalized.geofenceEnabled;
+  await branch.save();
+
+  await logActivity({
+    userId: user._id,
+    ownerId: user.ownerId,
+    branchId: branch._id,
+    action: ActivityActionEnum.GEOFENCE_CONFIG_UPDATED,
+    entityType: "branch",
+    entityId: branch._id,
+    oldValues,
+    newValues: {
+      geofenceEnabled: normalized.geofenceEnabled,
+      allowedRadius: normalized.allowedRadius,
+      hasCoordinates: isValidCoordinatePair(
+        normalized.location.latitude,
+        normalized.location.longitude,
+      ),
+    },
+    ip,
+  });
+
+  return sanitizeBranchForRole(branch.toObject(), user.role);
 };
 
 export const createBranch = async (input, user, ip) => {
@@ -110,9 +283,16 @@ export const createBranch = async (input, user, ip) => {
     });
   }
 
+  const geofencePatch =
+    input.location !== undefined ||
+    input.allowedRadius !== undefined ||
+    input.geofenceEnabled !== undefined
+      ? normalizeGeofencePatch(input, null)
+      : {};
+
   try {
     const [branch] = await PharmacyModel.create([
-      { ...input, ownerId: user.ownerId, createdBy: user._id },
+      { ...input, ...geofencePatch, ownerId: user.ownerId, createdBy: user._id },
     ]);
     await logActivity({
       userId: user._id,
@@ -143,7 +323,14 @@ export const updateBranch = async (id, patch, user, ip) => {
     address: branch.address,
     phone: branch.phone,
   };
-  Object.assign(branch, patch);
+  const geofenceChanged =
+    patch.location !== undefined ||
+    patch.allowedRadius !== undefined ||
+    patch.geofenceEnabled !== undefined;
+  const resolvedPatch = geofenceChanged
+    ? { ...patch, ...normalizeGeofencePatch(patch, branch) }
+    : patch;
+  Object.assign(branch, resolvedPatch);
   try {
     await branch.save();
   } catch (e) {

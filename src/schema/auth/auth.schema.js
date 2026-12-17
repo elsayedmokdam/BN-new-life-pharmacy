@@ -2,18 +2,58 @@ import { z } from "zod";
 import { generalValidationFields as f } from "../../common/validation.js";
 import { LocaleCodeEnum, ThemeEnum } from "../../common/enum/index.js";
 
+const optionalLocationBody = () =>
+  z
+    .strictObject({
+      latitude: z.coerce.number().min(-90).max(90),
+      longitude: z.coerce.number().min(-180).max(180),
+      accuracy: z.coerce.number().min(0).optional(),
+      timestamp: z.coerce.number().positive().optional(),
+    })
+    .optional();
+
 export const loginSchema = (lang) =>
   z.object({
     body: z.strictObject({
       email: f.email(lang),
       password: f.loginPassword(lang),
+      location: optionalLocationBody(),
     }),
     headers: f.header(),
   });
 
 export const verifyOtpSchema = (lang) =>
   z.object({
-    body: z.strictObject({ challengeId: f.mongoId(lang), otp: f.otp(lang) }),
+    body: z.strictObject({
+      challengeId: f.mongoId(lang),
+      otp: f.otp(lang),
+      location: optionalLocationBody(),
+    }),
+    headers: f.header(),
+  });
+
+export const verifyGeofenceSchema = (lang) =>
+  z.object({
+    body: z.strictObject({
+      location: optionalLocationBody(),
+      branchId: f.optionalId(lang),
+    }),
+    headers: f.header(),
+  });
+
+export const geofenceEventSchema = (lang) =>
+  z.object({
+    body: z.strictObject({
+      eventType: z.enum([
+        "permission_denied",
+        "position_unavailable",
+        "timeout",
+        "unsupported",
+        "low_accuracy",
+      ]),
+      reason: f.optionalText(200),
+      branchId: f.optionalId(lang),
+    }),
     headers: f.header(),
   });
 

@@ -36,6 +36,20 @@ const pharmacySchema = new mongoose.Schema(
     },
     receiptHeader: { type: String, trim: true, maxlength: 300 },
     receiptFooter: { type: String, trim: true, maxlength: 300 },
+    location: {
+      latitude: { type: Number, min: -90, max: 90, default: null },
+      longitude: { type: Number, min: -180, max: 180, default: null },
+    },
+    allowedRadius: {
+      type: Number,
+      min: 10,
+      max: 5000,
+      default: 100,
+    },
+    geofenceEnabled: {
+      type: Boolean,
+      default: false,
+    },
     createdBy: { type: mongoose.Schema.Types.ObjectId, ref: "users" },
   },
   {

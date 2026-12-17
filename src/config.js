@@ -107,6 +107,32 @@ export const SCHEDULER_ENABLED = bool(
   NODE_ENV !== "test",
 );
 
+// Branch Geofencing & Location Access Control
+export const GEOFENCE_MIN_RADIUS_METERS = int(
+  process.env.GEOFENCE_MIN_RADIUS_METERS,
+  10,
+);
+export const GEOFENCE_MAX_RADIUS_METERS = int(
+  process.env.GEOFENCE_MAX_RADIUS_METERS,
+  5000,
+);
+export const GEOFENCE_DEFAULT_RADIUS_METERS = int(
+  process.env.GEOFENCE_DEFAULT_RADIUS_METERS,
+  100,
+);
+export const GEOFENCE_MAX_LOCATION_AGE_SECONDS = int(
+  process.env.GEOFENCE_MAX_LOCATION_AGE_SECONDS,
+  300,
+);
+export const GEOFENCE_MAX_ACCURACY_METERS = int(
+  process.env.GEOFENCE_MAX_ACCURACY_METERS,
+  200,
+);
+export const GEOFENCE_FUTURE_SKEW_SECONDS = int(
+  process.env.GEOFENCE_FUTURE_SKEW_SECONDS,
+  60,
+);
+
 // Seed (Super Admin)
 export const SUPER_ADMIN_NAME =
   process.env.SUPER_ADMIN_NAME ?? process.env.ADMIN_NAME ?? "Platform Super Admin";
