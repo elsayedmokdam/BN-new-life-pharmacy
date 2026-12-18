@@ -7,6 +7,7 @@ import {
   MedicineStatusEnum,
   MedicineVerificationStatusEnum,
   RoleEnum,
+  isBranchScopedRole,
 } from "../../common/enum/index.js";
 import {
   BadRequestException,
@@ -470,7 +471,7 @@ export const confirmAndLinkCatalogMedicine = async (input, user, ip) => {
   // Staff without explicit `canEditMedicines: true` may link/attach barcodes but must NOT overwrite existing tenant medicine master fields
   const applyAllowedEditsToExisting = async (existingDoc) => {
     const staffCanEdit =
-      user.role !== RoleEnum.STAFF ||
+      !isBranchScopedRole(user.role) ||
       user.permissions?.canEditMedicines === true;
     const canEditMaster =
       staffCanEdit &&
@@ -550,7 +551,7 @@ export const confirmAndLinkCatalogMedicine = async (input, user, ip) => {
       }
       if (
         input.defaultPurchasePriceMinor !== undefined &&
-        user.role !== RoleEnum.STAFF
+        !isBranchScopedRole(user.role)
       ) {
         existingDoc.defaultPurchasePriceMinor = input.defaultPurchasePriceMinor;
       }
@@ -566,7 +567,7 @@ export const confirmAndLinkCatalogMedicine = async (input, user, ip) => {
       }
       if (
         input.defaultPurchasePriceMinor !== undefined &&
-        user.role !== RoleEnum.STAFF
+        !isBranchScopedRole(user.role)
       ) {
         overlay.defaultPurchasePriceMinor = input.defaultPurchasePriceMinor;
       }

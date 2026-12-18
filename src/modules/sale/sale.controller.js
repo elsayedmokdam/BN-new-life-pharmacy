@@ -61,7 +61,7 @@ import {
 } from "./sale.service.js";
 
 const router = Router();
-router.use(authentication(), authorization(RoleEnum.OWNER, RoleEnum.STAFF));
+router.use(authentication(), authorization(RoleEnum.OWNER, RoleEnum.BRANCH_ADMIN, RoleEnum.STAFF));
 
 router.get("/", validation(listSalesSchema), async (req, res) =>
   successResponse({ res, data: await listSales(req.validated.query, req.user) }),

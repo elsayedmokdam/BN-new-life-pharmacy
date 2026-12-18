@@ -13,7 +13,7 @@ import { createOcrJobSchema } from "../../schema/purchase/purchase.schema.js";
 import { createOcrJob, getOcrJob } from "./ocr.service.js";
 
 const router = Router();
-router.use(authentication(), authorization(RoleEnum.OWNER, RoleEnum.STAFF));
+router.use(authentication(), authorization(RoleEnum.OWNER, RoleEnum.BRANCH_ADMIN, RoleEnum.STAFF));
 
 router.post(
   "/jobs",

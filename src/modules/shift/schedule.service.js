@@ -1,4 +1,8 @@
-import { ActivityActionEnum, RoleEnum } from "../../common/enum/index.js";
+import {
+  ActivityActionEnum,
+  RoleEnum,
+  BRANCH_SCOPED_ROLES,
+} from "../../common/enum/index.js";
 import {
   BadRequestException,
   ConflictException,
@@ -109,7 +113,7 @@ const validateBranchAndEmployees = async (ownerId, branchId, employeeIds) => {
   const validStaff = await UserModel.find({
     _id: { $in: uniqueEmpIds.map(toObjectId) },
     ownerId,
-    role: { $in: [RoleEnum.STAFF, RoleEnum.OWNER] },
+    role: { $in: [...BRANCH_SCOPED_ROLES, RoleEnum.OWNER] },
   })
     .select("_id")
     .lean();

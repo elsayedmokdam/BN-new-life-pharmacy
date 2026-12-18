@@ -67,7 +67,7 @@ router.use(authentication());
 // Owner & Staff active feed (exempt from subscription guard)
 router.get(
   "/active",
-  authorization(RoleEnum.OWNER, RoleEnum.STAFF, RoleEnum.SUPER_ADMIN),
+  authorization(RoleEnum.OWNER, RoleEnum.BRANCH_ADMIN, RoleEnum.STAFF, RoleEnum.SUPER_ADMIN),
   async (req, res) =>
     successResponse({
       res,
@@ -79,7 +79,7 @@ router.get(
 
 router.post(
   "/:id/read",
-  authorization(RoleEnum.OWNER, RoleEnum.STAFF, RoleEnum.SUPER_ADMIN),
+  authorization(RoleEnum.OWNER, RoleEnum.BRANCH_ADMIN, RoleEnum.STAFF, RoleEnum.SUPER_ADMIN),
   validation(idSchema),
   async (req, res) =>
     successResponse({
@@ -90,7 +90,7 @@ router.post(
 
 router.post(
   "/:id/dismiss",
-  authorization(RoleEnum.OWNER, RoleEnum.STAFF, RoleEnum.SUPER_ADMIN),
+  authorization(RoleEnum.OWNER, RoleEnum.BRANCH_ADMIN, RoleEnum.STAFF, RoleEnum.SUPER_ADMIN),
   validation(idSchema),
   async (req, res) =>
     successResponse({

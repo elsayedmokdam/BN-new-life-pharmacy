@@ -4,6 +4,7 @@ import {
   PaymentMethodEnum,
   RoleEnum,
   SubscriptionStatusEnum,
+  BRANCH_SCOPED_ROLES,
 } from "../../common/enum/index.js";
 import {
   BadRequestException,
@@ -478,7 +479,7 @@ export const getMySubscription = async (ownerId) => {
     PharmacyModel.countDocuments({ ownerId, status: "active" }),
     UserModel.countDocuments({
       ownerId,
-      role: RoleEnum.STAFF,
+      role: { $in: BRANCH_SCOPED_ROLES },
       status: "active",
     }),
     SubscriptionCashCollectionModel.find({ ownerId })

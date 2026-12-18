@@ -9,6 +9,8 @@ import {
   TransferDiscrepancyResolutionEnum,
   TransferStatusEnum,
   UserStatusEnum,
+  BRANCH_SCOPED_ROLES,
+  isBranchScopedRole,
 } from "../../common/enum/index.js";
 import {
   BadRequestException,
@@ -102,7 +104,7 @@ const populateTransferQuery = (q) =>
     .populate("receiveReceipts.receivedBy", "fullName");
 
 const stripTransferCostForStaff = (doc, role) => {
-  if (role !== RoleEnum.STAFF || !doc) return doc;
+  if (!isBranchScopedRole(role) || !doc) return doc;
   return {
     ...doc,
     items: (doc.items ?? []).map((it) => ({
@@ -152,7 +154,7 @@ const notifyTransferEvent = async ({
       const staff = await UserModel.find({
         _id: { $in: links.map((l) => l.staffId) },
         ownerId: oid,
-        role: RoleEnum.STAFF,
+        role: { $in: BRANCH_SCOPED_ROLES },
         status: UserStatusEnum.ACTIVE,
       })
         .select("_id permissions")
@@ -224,7 +226,7 @@ export const listTransfers = async (query, user) => {
     } else {
       filter.$or = [{ sourceBranchId: bid }, { destinationBranchId: bid }];
     }
-  } else if (user.role === RoleEnum.STAFF) {
+  } else if (isBranchScopedRole(user.role)) {
     const assigned = (user.assignedBranchIds ?? []).map(toObjectId);
     if (query.direction === "outgoing") {
       filter.sourceBranchId = { $in: assigned };
@@ -556,7 +558,7 @@ export const dispatchTransfer = async (id, input = {}, user, ip) => {
     if (!transfer)
       throw NotFoundException({ message: "Stock transfer not found" });
     // Dispatch deducts physical stock from sourceBranchId — staff MUST be assigned to sourceBranchId
-    if (user.role === RoleEnum.STAFF) {
+    if (isBranchScopedRole(user.role)) {
       const assigned = (user.assignedBranchIds ?? []).map(String);
       if (!assigned.includes(String(transfer.sourceBranchId))) {
         throw ForbiddenException({
@@ -798,7 +800,7 @@ export const receiveTransfer = async (id, input, user, ip) => {
       throw NotFoundException({ message: "Stock transfer not found" });
 
     // Only Owner or authorized staff assigned to the destination branch can receive
-    if (user.role === RoleEnum.STAFF) {
+    if (isBranchScopedRole(user.role)) {
       const assigned = new Set((user.assignedBranchIds ?? []).map(String));
       if (!assigned.has(String(transfer.destinationBranchId))) {
         throw ForbiddenException({
@@ -1497,7 +1499,7 @@ export const cancelTransfer = async (id, input, user, ip) => {
         });
       }
     } else if (
-      user.role === RoleEnum.STAFF &&
+      isBranchScopedRole(user.role) &&
       String(transfer.requestedBy) !== String(user._id)
     ) {
       assertTransferApprover(user);

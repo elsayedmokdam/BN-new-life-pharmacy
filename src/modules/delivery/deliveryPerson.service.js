@@ -2,6 +2,7 @@ import {
   ActivityActionEnum,
   DeliveryPersonTypeEnum,
   RoleEnum,
+  BRANCH_SCOPED_ROLES,
 } from "../../common/enum/index.js";
 import {
   BadRequestException,
@@ -177,7 +178,7 @@ export const createDeliveryPerson = async (input, user, ip) => {
     const staff = await UserModel.findOne({
       _id: input.employeeId,
       ownerId: user.ownerId,
-      role: RoleEnum.STAFF,
+      role: { $in: BRANCH_SCOPED_ROLES },
     }).lean();
     if (!staff) {
       throw NotFoundException({

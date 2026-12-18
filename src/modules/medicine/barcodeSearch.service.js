@@ -2,6 +2,7 @@ import {
   MedicineScopeEnum,
   MedicineStatusEnum,
   RoleEnum,
+  isBranchScopedRole,
 } from "../../common/enum/index.js";
 import { escapeRegex } from "../../common/utils/index.js";
 import {
@@ -374,7 +375,7 @@ export const searchBarcodesByPrefix = async (
           }
         : {}),
     };
-    if (user.role !== RoleEnum.STAFF) {
+    if (!isBranchScopedRole(user.role)) {
       row.purchasePriceMinor =
         ts?.defaultPurchasePriceMinor ?? med.defaultPurchasePriceMinor ?? 0;
     }

@@ -9,6 +9,7 @@ import {
   MedicineStatusEnum,
   MedicineVerificationStatusEnum,
   RoleEnum,
+  isBranchScopedRole,
 } from "../../common/enum/index.js";
 import {
   BadRequestException,
@@ -176,7 +177,7 @@ const serializeMedicine = (
   };
 
   // Staff NEVER see purchase prices or medicine discount rank (BR-06 / Section 7.4)
-  if (role !== RoleEnum.STAFF) {
+  if (!isBranchScopedRole(role)) {
     base.defaultPurchasePriceMinor = purchasePriceMinor;
   }
   if (role === RoleEnum.OWNER) {

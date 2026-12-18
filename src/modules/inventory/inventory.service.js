@@ -6,6 +6,7 @@ import {
   RoleEnum,
   StockAdjustmentTypeEnum,
   StockMovementTypeEnum,
+  isBranchScopedRole,
 } from "../../common/enum/index.js";
 import {
   BadRequestException,
@@ -1018,7 +1019,7 @@ export const listStockAdjustments = async (query, user) => {
   ]);
 
   const data = rows.map((r) => {
-    if (user.role === RoleEnum.STAFF) {
+    if (isBranchScopedRole(user.role)) {
       const { unitCostMinor: _u, totalCostImpactMinor: _t, ...safe } = r;
       return {
         ...safe,

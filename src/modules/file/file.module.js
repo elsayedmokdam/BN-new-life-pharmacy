@@ -4,6 +4,7 @@ import {
   ActivityActionEnum,
   FileCategoryEnum,
   RoleEnum,
+  isBranchScopedRole,
 } from "../../common/enum/index.js";
 import {
   ForbiddenException,
@@ -67,7 +68,7 @@ router.get("/:id", validation(idSchema), async (req, res) => {
     }
   } else {
     if (file.category === FileCategoryEnum.PLATFORM_SERVICE_IMAGE) {
-      if (req.user.role === RoleEnum.STAFF) {
+      if (isBranchScopedRole(req.user.role)) {
         throw ForbiddenException({
           message: "Platform service media is only available to pharmacy owners",
         });
@@ -87,7 +88,7 @@ router.get("/:id", validation(idSchema), async (req, res) => {
       }
       // Staff must never download owner-only billing vouchers, support attachments, or service request attachments
       if (
-        req.user.role === RoleEnum.STAFF &&
+        isBranchScopedRole(req.user.role) &&
         (file.category === FileCategoryEnum.SUBSCRIPTION_VOUCHER ||
           file.category === FileCategoryEnum.SUPPORT_ATTACHMENT ||
           file.category === FileCategoryEnum.SERVICE_REQUEST_ATTACHMENT)
@@ -127,7 +128,7 @@ router.get("/:id", validation(idSchema), async (req, res) => {
       throw NotFoundException({ message: "Prescription image is no longer available" });
     }
 
-    if (req.user.role === RoleEnum.STAFF) {
+    if (isBranchScopedRole(req.user.role)) {
       if (req.user.permissions?.canUseAiPrescriptionScanner !== true) {
         throw ForbiddenException({
           message: "You do not have permission to access prescription images",

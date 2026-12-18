@@ -7,6 +7,8 @@ import {
   ShiftStatusEnum,
   SubscriptionStatusEnum,
   UserStatusEnum,
+  BRANCH_SCOPED_ROLES,
+  isBranchScopedRole,
 } from "../../common/enum/index.js";
 import {
   dayKeyExpr,
@@ -169,7 +171,7 @@ export const ownerDashboard = async (query, user) => {
     }),
     UserModel.countDocuments({
       ownerId: oid,
-      role: RoleEnum.STAFF,
+      role: { $in: BRANCH_SCOPED_ROLES },
       status: UserStatusEnum.ACTIVE,
     }),
     SalesInvoiceModel.aggregate([
@@ -380,7 +382,7 @@ export const ownerDashboard = async (query, user) => {
 export const staffDashboard = async (query, user) => {
   const assignedBranches = await PharmacyModel.find({
     ownerId: user.ownerId,
-    ...(user.role === RoleEnum.STAFF
+    ...(isBranchScopedRole(user.role)
       ? { _id: { $in: user.assignedBranchIds } }
       : {}),
     status: BranchStatusEnum.ACTIVE,

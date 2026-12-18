@@ -40,7 +40,7 @@ const SUPPORT_ATTACHMENT_MIMES = [
 // Help Center articles (accessible to all authenticated roles, exempt from subscription guard)
 router.get(
   "/help/articles",
-  authorization(RoleEnum.SUPER_ADMIN, RoleEnum.OWNER, RoleEnum.STAFF),
+  authorization(RoleEnum.SUPER_ADMIN, RoleEnum.OWNER, RoleEnum.BRANCH_ADMIN, RoleEnum.STAFF),
   async (req, res) =>
     successResponse({
       res,

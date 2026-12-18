@@ -1,5 +1,9 @@
 import { SESSION_IDLE_TIMEOUT_MINUTES } from "../config.js";
-import { RoleEnum, UserStatusEnum } from "../common/enum/index.js";
+import {
+  isBranchScopedRole,
+  RoleEnum,
+  UserStatusEnum,
+} from "../common/enum/index.js";
 import { resolveEffectivePermissions } from "../common/permissions.catalog.js";
 import {
   ForbiddenException,
@@ -46,9 +50,9 @@ export const authenticationMiddleware =
     throw ForbiddenException({ message: "This account has been deactivated" });
   }
 
-  // Multi-tenant check: for staff, ensure parent owner is also active & load assigned branches
+  // Multi-tenant check: for branch-scoped users (staff / branch_admin), ensure parent owner is active & load assigned branches
   let assignedBranchIds = [];
-  if (user.role === RoleEnum.STAFF) {
+  if (isBranchScopedRole(user.role)) {
     if (!user.ownerId) {
       throw ForbiddenException({ message: "Staff account has no valid owner" });
     }
@@ -79,22 +83,23 @@ export const authenticationMiddleware =
   const tenantOwnerId =
     user.role === RoleEnum.OWNER
       ? user._id
-      : user.role === RoleEnum.STAFF
+      : isBranchScopedRole(user.role)
         ? user.ownerId
         : null;
 
   req.user = {
     ...user,
-    permissions:
-      user.role === RoleEnum.STAFF
-        ? resolveEffectivePermissions(user.permissions)
-        : user.permissions,
+    permissions: isBranchScopedRole(user.role)
+      ? resolveEffectivePermissions(user.permissions)
+      : user.permissions,
     ownerId: tenantOwnerId,
     assignedBranchIds,
+    geofenceEnabled:
+      typeof user.geofenceEnabled === "boolean" ? user.geofenceEnabled : null,
   };
   req.session = session;
 
-  if (!skipGeofence && req.user.role === RoleEnum.STAFF) {
+  if (!skipGeofence && isBranchScopedRole(req.user.role)) {
     return geofenceMiddleware({ context: "api" })(req, res, next);
   }
   return next();

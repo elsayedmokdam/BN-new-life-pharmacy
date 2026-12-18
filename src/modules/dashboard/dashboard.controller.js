@@ -61,7 +61,7 @@ router.get(
 
 router.get(
   "/staff",
-  authorization(RoleEnum.STAFF, RoleEnum.OWNER),
+  authorization(RoleEnum.STAFF, RoleEnum.BRANCH_ADMIN, RoleEnum.OWNER),
   validation(dashboardSchema),
   async (req, res) =>
     successResponse({

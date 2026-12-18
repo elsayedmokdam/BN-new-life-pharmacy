@@ -58,7 +58,7 @@ const userSchema = new mongoose.Schema(
     // Multi-tenant isolation key:
     // - super_admin: null
     // - owner: self _id
-    // - staff: parent owner's _id
+    // - staff / branch_admin: parent owner's _id
     ownerId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "users",
@@ -69,6 +69,14 @@ const userSchema = new mongoose.Schema(
       enum: Object.values(UserStatusEnum),
       default: UserStatusEnum.ACTIVE,
       required: true,
+    },
+    // Per-user optional Geofencing policy (applies to staff & branch_admin; controlled strictly by Owner):
+    // - true:  Geofencing explicitly enforced for this user against their assigned branch(es)
+    // - false: Geofencing explicitly disabled for this user (no location requirement; RBAC & branch isolation intact)
+    // - null:  Backward-compatible legacy default (inherits branch.geofenceEnabled so existing users never lose protection)
+    geofenceEnabled: {
+      type: Boolean,
+      default: null,
     },
     permissions: {
       type: staffPermissionsSchema,

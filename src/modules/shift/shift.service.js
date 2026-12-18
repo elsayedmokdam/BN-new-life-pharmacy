@@ -7,6 +7,7 @@ import {
   PaymentMethodEnum,
   RoleEnum,
   ShiftStatusEnum,
+  isBranchScopedRole,
 } from "../../common/enum/index.js";
 import {
   ConflictException,
@@ -40,7 +41,7 @@ export const getCurrentShift = async (query, user) => {
   if (query.branchId) {
     await assertBranchAccess(user, query.branchId, { requireActive: false });
     filter.branchId = query.branchId;
-  } else if (user.role === RoleEnum.STAFF) {
+  } else if (isBranchScopedRole(user.role)) {
     filter.branchId = { $in: user.assignedBranchIds };
   }
   const shift = await ShiftModel.findOne(filter)
@@ -124,7 +125,7 @@ export const recordCashMovement = async (
   await assertBranchAccess(user, shift.branchId, { requireActive: true });
 
   if (
-    user.role === RoleEnum.STAFF &&
+    isBranchScopedRole(user.role) &&
     String(shift.employeeId) !== String(user._id)
   ) {
     throw ForbiddenException({
@@ -212,7 +213,7 @@ export const submitBlindHandover = async (
   await assertBranchAccess(user, shift.branchId, { requireActive: false });
 
   if (
-    user.role === RoleEnum.STAFF &&
+    isBranchScopedRole(user.role) &&
     String(shift.employeeId) !== String(user._id)
   ) {
     throw ForbiddenException({

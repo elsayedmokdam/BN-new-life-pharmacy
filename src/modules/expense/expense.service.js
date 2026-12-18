@@ -8,6 +8,7 @@ import {
   PaymentMethodEnum,
   RoleEnum,
   ShiftStatusEnum,
+  isBranchScopedRole,
 } from "../../common/enum/index.js";
 import {
   BadRequestException,
@@ -152,7 +153,7 @@ export const createExpense = async (input, receiptFile, user, ip) => {
 
   // Staff can only record drawer-paid cash expenses during an active shift
   const paidFromDrawer =
-    user.role === RoleEnum.STAFF ? true : !!input.paidFromDrawer;
+    isBranchScopedRole(user.role) ? true : !!input.paidFromDrawer;
 
   const created = await runInTransaction(async (session) => {
     let shift = null;

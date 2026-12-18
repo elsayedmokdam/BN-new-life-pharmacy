@@ -3,6 +3,7 @@ import {
   ActivityActionEnum,
   RoleEnum,
   UserStatusEnum,
+  BRANCH_SCOPED_ROLES,
 } from "../../common/enum/index.js";
 import {
   ConflictException,
@@ -57,7 +58,7 @@ export const listOwners = async (query) => {
       { $group: { _id: "$ownerId", count: { $sum: 1 } } },
     ]),
     UserModel.aggregate([
-      { $match: { ownerId: { $in: ownerIds }, role: RoleEnum.STAFF } },
+      { $match: { ownerId: { $in: ownerIds }, role: { $in: BRANCH_SCOPED_ROLES } } },
       { $group: { _id: "$ownerId", count: { $sum: 1 } } },
     ]),
     SubscriptionModel.aggregate([
@@ -102,7 +103,7 @@ export const getOwner = async (id) => {
       .select("name address phone status createdAt")
       .sort({ createdAt: -1 })
       .lean(),
-    UserModel.countDocuments({ ownerId: owner._id, role: RoleEnum.STAFF }),
+    UserModel.countDocuments({ ownerId: owner._id, role: { $in: BRANCH_SCOPED_ROLES } }),
     SubscriptionModel.find({ ownerId: owner._id })
       .sort({ createdAt: -1 })
       .limit(10)

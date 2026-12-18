@@ -1,4 +1,8 @@
-import { BranchStatusEnum, RoleEnum } from "../common/enum/index.js";
+import {
+  BranchStatusEnum,
+  isBranchScopedRole,
+  RoleEnum,
+} from "../common/enum/index.js";
 import {
   BadRequestException,
   ForbiddenException,
@@ -17,11 +21,11 @@ export const authorizationMiddleware =
     next();
   };
 
-/** Checks a configurable staff permission flag; always allows Pharmacist Owner. */
+/** Checks a configurable branch-scoped permission flag; always allows Pharmacy Owner. */
 export const requirePermission = (permissionKey) => (req, res, next) => {
   if (req.user?.role === RoleEnum.OWNER) return next();
   if (
-    req.user?.role === RoleEnum.STAFF &&
+    isBranchScopedRole(req.user?.role) &&
     req.user?.permissions?.[permissionKey] === true
   ) {
     return next();
@@ -31,13 +35,13 @@ export const requirePermission = (permissionKey) => (req, res, next) => {
   });
 };
 
-/** Checks that staff holds at least one of the listed permission flags; always allows Owner. */
+/** Checks that a branch-scoped user holds at least one listed permission flag; always allows Owner. */
 export const requireAnyPermission =
   (...permissionKeys) =>
   (req, res, next) => {
     if (req.user?.role === RoleEnum.OWNER) return next();
     if (
-      req.user?.role === RoleEnum.STAFF &&
+      isBranchScopedRole(req.user?.role) &&
       permissionKeys.some((k) => req.user?.permissions?.[k] === true)
     ) {
       return next();
@@ -48,7 +52,7 @@ export const requireAnyPermission =
   };
 
 /**
- * Verifies tenant ownership and (for Staff) active branch assignment.
+ * Verifies tenant ownership and (for Staff / Branch Admin) active branch assignment.
  * Always derives ownerId from the authenticated user (never trusts client ownerId).
  */
 export const assertBranchAccess = async (
@@ -63,8 +67,8 @@ export const assertBranchAccess = async (
     throw ForbiddenException({ message: "Tenant context is required" });
   }
   if (
-    user.role === RoleEnum.STAFF &&
-    !user.assignedBranchIds.includes(String(branchId))
+    isBranchScopedRole(user.role) &&
+    !(user.assignedBranchIds ?? []).includes(String(branchId))
   ) {
     throw ForbiddenException({
       message: "You are not assigned to this branch",
@@ -85,12 +89,12 @@ export const assertBranchAccess = async (
   return branch;
 };
 
-/** Returns an array of branch ObjectIds visible to the current user (null = all owner branches). */
+/** Returns an array of branch ObjectIds visible to the current user (undefined = all owner branches). */
 export const allowedBranchFilter = (user, requestedBranchId) => {
   if (requestedBranchId) {
     if (
-      user.role === RoleEnum.STAFF &&
-      !user.assignedBranchIds.includes(String(requestedBranchId))
+      isBranchScopedRole(user.role) &&
+      !(user.assignedBranchIds ?? []).includes(String(requestedBranchId))
     ) {
       throw ForbiddenException({
         message: "You are not assigned to this branch",
@@ -98,8 +102,8 @@ export const allowedBranchFilter = (user, requestedBranchId) => {
     }
     return requestedBranchId;
   }
-  if (user.role === RoleEnum.STAFF) {
-    return { $in: user.assignedBranchIds };
+  if (isBranchScopedRole(user.role)) {
+    return { $in: user.assignedBranchIds ?? [] };
   }
   return undefined;
 };

@@ -8,7 +8,11 @@
  * - Requires explicit cashier confirmation; NEVER auto-adds to cart or mutates stock.
  */
 import { Type } from "@google/genai";
-import { MedicineStatusEnum, RoleEnum } from "../../common/enum/index.js";
+import {
+  MedicineStatusEnum,
+  RoleEnum,
+  isBranchScopedRole,
+} from "../../common/enum/index.js";
 import { BadRequestException } from "../../common/exceptions/index.js";
 import { escapeRegex, toObjectId } from "../../common/utils/index.js";
 import { NODE_ENV } from "../../config.js";
@@ -329,7 +333,7 @@ export const identifyMedicineFromPosImage = async (
         isNearExpiry: nearExpiry.isNearExpiry,
         nearExpiryThresholdDays: nearExpiry.nearExpiryThresholdDays,
       };
-      if (user.role === RoleEnum.STAFF) {
+      if (isBranchScopedRole(user.role)) {
         // Guarantee BR-06: never expose purchase cost to staff
         delete row.defaultPurchasePriceMinor;
       }

@@ -7,6 +7,7 @@ import {
   PrescriptionItemStatusEnum,
   PrescriptionScanStatusEnum,
   RoleEnum,
+  isBranchScopedRole,
 } from "../../common/enum/index.js";
 import {
   BadRequestException,
@@ -747,7 +748,7 @@ export const confirmPrescriptionToPos = async (id, body, user, ip) => {
         line.editedDosageInstructions ?? line.aiExtracted?.dosageInstructions ?? null,
     };
 
-    if (user.role === RoleEnum.STAFF) {
+    if (isBranchScopedRole(user.role)) {
       delete posItem.defaultPurchasePriceMinor;
     }
     posItems.push(posItem);

@@ -1,4 +1,7 @@
-import { RoleEnum } from "../../common/enum/index.js";
+import {
+  RoleEnum,
+  BRANCH_SCOPED_ROLES,
+} from "../../common/enum/index.js";
 import {
   MedicineModel,
   PharmacyModel,
@@ -106,7 +109,7 @@ export const getOwnerOnboardingStatus = async (ownerId) => {
   ] = await Promise.all([
     getTenantSettings(ownerId),
     PharmacyModel.countDocuments({ ownerId }),
-    UserModel.countDocuments({ ownerId, role: RoleEnum.STAFF }),
+    UserModel.countDocuments({ ownerId, role: { $in: BRANCH_SCOPED_ROLES } }),
     SupplierModel.countDocuments({ ownerId }),
     MedicineModel.countDocuments({ ownerId }),
     PharmacyStockModel.countDocuments({ ownerId, quantityOnHand: { $gt: 0 } }),

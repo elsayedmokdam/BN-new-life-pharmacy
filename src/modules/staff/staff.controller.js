@@ -12,6 +12,7 @@ import {
   createStaffSchema,
   listStaffSchema,
   resetStaffPasswordSchema,
+  staffGeofenceSchema,
   staffIdSchema,
   staffStatusSchema,
   updateStaffSchema,
@@ -21,6 +22,7 @@ import {
   getStaff,
   listStaff,
   resetStaffPassword,
+  setStaffGeofence,
   setStaffStatus,
   updateStaff,
 } from "./staff.service.js";
@@ -84,6 +86,23 @@ router.patch(
       data: await setStaffStatus(
         req.validated.params.id,
         req.validated.body.status,
+        req.user,
+        req.ip,
+      ),
+    }),
+);
+
+router.patch(
+  "/:id/geofence",
+  subscriptionGuard({ write: true }),
+  validation(staffGeofenceSchema),
+  async (req, res) =>
+    successResponse({
+      res,
+      message: "User geofencing policy updated",
+      data: await setStaffGeofence(
+        req.validated.params.id,
+        req.validated.body.geofenceEnabled,
         req.user,
         req.ip,
       ),

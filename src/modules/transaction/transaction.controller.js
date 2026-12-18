@@ -10,7 +10,7 @@ import { transactionStatusQuerySchema } from "../../schema/transaction/transacti
 import { getTransactionStatus } from "./transaction.service.js";
 
 const router = Router();
-router.use(authentication(), authorization(RoleEnum.OWNER, RoleEnum.STAFF));
+router.use(authentication(), authorization(RoleEnum.OWNER, RoleEnum.BRANCH_ADMIN, RoleEnum.STAFF));
 
 router.get(
   "/status",

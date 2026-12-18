@@ -28,7 +28,7 @@ import {
 } from "./expense.service.js";
 
 const router = Router();
-router.use(authentication(), authorization(RoleEnum.OWNER, RoleEnum.STAFF));
+router.use(authentication(), authorization(RoleEnum.OWNER, RoleEnum.BRANCH_ADMIN, RoleEnum.STAFF));
 
 router.get("/categories", async (req, res) =>
   successResponse({ res, data: await listCategories(req.user) }),

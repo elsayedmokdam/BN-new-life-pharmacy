@@ -3,6 +3,7 @@ import {
   BranchStatusEnum,
   RoleEnum,
   ShiftStatusEnum,
+  isBranchScopedRole,
 } from "../../common/enum/index.js";
 import {
   BadRequestException,
@@ -46,7 +47,7 @@ export const listBranches = async (query, user) => {
     maxLimit: 200,
   });
   const filter = { ownerId: user.ownerId };
-  if (user.role === RoleEnum.STAFF) {
+  if (isBranchScopedRole(user.role)) {
     filter._id = { $in: user.assignedBranchIds };
   }
   if (query.status) filter.status = query.status;

@@ -1,5 +1,6 @@
 import {
   ActivityActionEnum,
+  BRANCH_SCOPED_ROLES,
   RoleEnum,
   UserStatusEnum,
 } from "../../common/enum/index.js";
@@ -30,7 +31,11 @@ const stripStaff = (u) => {
   const { passwordHash, failedLoginAttempts, __v, ...rest } = u.toObject
     ? u.toObject()
     : u;
-  return rest;
+  return {
+    ...rest,
+    geofenceEnabled:
+      typeof rest.geofenceEnabled === "boolean" ? rest.geofenceEnabled : null,
+  };
 };
 
 const verifyOwnerBranches = async (ownerId, branchIds, { session } = {}) => {
@@ -52,8 +57,16 @@ export const listStaff = async (query, user) => {
     sortable: ["createdAt", "fullName", "email", "status"],
     defaultSort: "createdAt:desc",
   });
-  const filter = { ownerId: user.ownerId, role: RoleEnum.STAFF };
+  const filter = {
+    ownerId: user.ownerId,
+    role: query.role ?? { $in: BRANCH_SCOPED_ROLES },
+  };
   if (query.status) filter.status = query.status;
+  if (query.geofenceEnabled === "true") {
+    filter.geofenceEnabled = true;
+  } else if (query.geofenceEnabled === "false") {
+    filter.geofenceEnabled = false;
+  }
   if (query.search) {
     const rx = new RegExp(escapeRegex(query.search), "i");
     filter.$or = [{ fullName: rx }, { email: rx }, { phone: rx }];
@@ -78,7 +91,7 @@ export const listStaff = async (query, user) => {
     ownerId: user.ownerId,
     staffId: { $in: staffIds },
   })
-    .populate("branchId", "name status")
+    .populate("branchId", "name status geofenceEnabled")
     .lean();
 
   const byStaff = new Map();
@@ -100,13 +113,13 @@ export const getStaff = async (id, user) => {
   const staff = await UserModel.findOne({
     _id: id,
     ownerId: user.ownerId,
-    role: RoleEnum.STAFF,
+    role: { $in: BRANCH_SCOPED_ROLES },
   }).lean();
   if (!staff) throw NotFoundException({ message: "Staff member not found" });
 
   const [links, recentActivity] = await Promise.all([
     StaffPharmacyModel.find({ staffId: staff._id, ownerId: user.ownerId })
-      .populate("branchId", "name address status")
+      .populate("branchId", "name address status geofenceEnabled")
       .lean(),
     ActivityLogModel.find({ userId: staff._id, ownerId: user.ownerId })
       .sort({ createdAt: -1 })
@@ -125,7 +138,7 @@ export const createStaff = async (input, user, ip) => {
   const sub = await getLatestTenantSubscription(user.ownerId);
   const activeStaff = await UserModel.countDocuments({
     ownerId: user.ownerId,
-    role: RoleEnum.STAFF,
+    role: { $in: BRANCH_SCOPED_ROLES },
     status: UserStatusEnum.ACTIVE,
   });
   if (sub && activeStaff >= sub.planSnapshot.maxStaff) {
@@ -136,6 +149,11 @@ export const createStaff = async (input, user, ip) => {
   if (await UserModel.exists({ email: input.email })) {
     throw ConflictException({ message: "Email already exists" });
   }
+
+  const assignedRole =
+    input.role === RoleEnum.BRANCH_ADMIN ? RoleEnum.BRANCH_ADMIN : RoleEnum.STAFF;
+  const geofenceSetting =
+    typeof input.geofenceEnabled === "boolean" ? input.geofenceEnabled : null;
 
   const passwordHash = await hash(input.password);
   const created = await runInTransaction(async (session) => {
@@ -149,8 +167,9 @@ export const createStaff = async (input, user, ip) => {
           email: input.email,
           phone: input.phone,
           passwordHash,
-          role: RoleEnum.STAFF,
+          role: assignedRole,
           ownerId: user.ownerId,
+          geofenceEnabled: geofenceSetting,
           permissions: input.permissions ?? {},
           createdBy: user._id,
         },
@@ -177,6 +196,8 @@ export const createStaff = async (input, user, ip) => {
       newValues: {
         fullName: staff.fullName,
         email: staff.email,
+        role: staff.role,
+        geofenceEnabled: staff.geofenceEnabled,
         branchIds,
         permissions: staff.permissions,
       },
@@ -194,7 +215,7 @@ export const updateStaff = async (id, patch, user, ip) => {
   const staff = await UserModel.findOne({
     _id: id,
     ownerId: user.ownerId,
-    role: RoleEnum.STAFF,
+    role: { $in: BRANCH_SCOPED_ROLES },
   });
   if (!staff) throw NotFoundException({ message: "Staff member not found" });
 
@@ -206,10 +227,15 @@ export const updateStaff = async (id, patch, user, ip) => {
     throw ConflictException({ message: "Email already exists" });
   }
 
+  const prevRole = staff.role;
+  const prevGeofence =
+    typeof staff.geofenceEnabled === "boolean" ? staff.geofenceEnabled : null;
   const oldValues = {
     fullName: staff.fullName,
     email: staff.email,
     phone: staff.phone,
+    role: prevRole,
+    geofenceEnabled: prevGeofence,
     permissions: staff.permissions,
   };
 
@@ -217,6 +243,15 @@ export const updateStaff = async (id, patch, user, ip) => {
     if (patch.fullName !== undefined) staff.fullName = patch.fullName;
     if (patch.email !== undefined) staff.email = patch.email;
     if (patch.phone !== undefined) staff.phone = patch.phone;
+    if (patch.role !== undefined && BRANCH_SCOPED_ROLES.includes(patch.role)) {
+      staff.role = patch.role;
+    }
+    if (patch.geofenceEnabled !== undefined) {
+      staff.geofenceEnabled =
+        typeof patch.geofenceEnabled === "boolean"
+          ? patch.geofenceEnabled
+          : null;
+    }
     if (patch.permissions) {
       staff.permissions = {
         ...(staff.permissions?.toObject
@@ -227,12 +262,23 @@ export const updateStaff = async (id, patch, user, ip) => {
     }
     await staff.save({ session });
 
+    let prevBranchIds = null;
+    let nextBranchIds = null;
     if (patch.branchIds) {
+      const existingLinks = await StaffPharmacyModel.find({
+        staffId: staff._id,
+        ownerId: user.ownerId,
+      })
+        .select("branchId")
+        .session(session)
+        .lean();
+      prevBranchIds = existingLinks.map((l) => String(l.branchId)).sort();
       const branchIds = await verifyOwnerBranches(
         user.ownerId,
         patch.branchIds,
         { session },
       );
+      nextBranchIds = [...branchIds].sort();
       await StaffPharmacyModel.deleteMany(
         { staffId: staff._id, ownerId: user.ownerId },
         { session },
@@ -248,6 +294,15 @@ export const updateStaff = async (id, patch, user, ip) => {
       );
     }
 
+    const roleChanged = patch.role !== undefined && staff.role !== prevRole;
+    const geofenceChanged =
+      patch.geofenceEnabled !== undefined &&
+      staff.geofenceEnabled !== prevGeofence;
+    const branchesChanged =
+      prevBranchIds !== null &&
+      nextBranchIds !== null &&
+      JSON.stringify(prevBranchIds) !== JSON.stringify(nextBranchIds);
+
     await logActivity({
       userId: user._id,
       ownerId: user.ownerId,
@@ -261,16 +316,85 @@ export const updateStaff = async (id, patch, user, ip) => {
       ip,
       session,
     });
+
+    if (roleChanged) {
+      await logActivity({
+        userId: user._id,
+        ownerId: user.ownerId,
+        action: ActivityActionEnum.STAFF_ROLE_CHANGED,
+        entityType: "staff",
+        entityId: staff._id,
+        oldValues: { role: prevRole },
+        newValues: { role: staff.role },
+        ip,
+        session,
+      });
+    }
+
+    if (branchesChanged) {
+      await logActivity({
+        userId: user._id,
+        ownerId: user.ownerId,
+        action: ActivityActionEnum.STAFF_BRANCHES_CHANGED,
+        entityType: "staff",
+        entityId: staff._id,
+        oldValues: { branchIds: prevBranchIds },
+        newValues: { branchIds: nextBranchIds },
+        ip,
+        session,
+      });
+    }
+
+    if (geofenceChanged) {
+      await logActivity({
+        userId: user._id,
+        ownerId: user.ownerId,
+        action: ActivityActionEnum.USER_GEOFENCE_UPDATED,
+        entityType: "staff",
+        entityId: staff._id,
+        oldValues: { geofenceEnabled: prevGeofence },
+        newValues: { geofenceEnabled: staff.geofenceEnabled },
+        ip,
+        session,
+      });
+    }
   });
 
   return getStaff(id, user);
+};
+
+export const setStaffGeofence = async (id, geofenceEnabled, user, ip) => {
+  const staff = await UserModel.findOne({
+    _id: id,
+    ownerId: user.ownerId,
+    role: { $in: BRANCH_SCOPED_ROLES },
+  });
+  if (!staff) throw NotFoundException({ message: "Staff member not found" });
+
+  const oldVal =
+    typeof staff.geofenceEnabled === "boolean" ? staff.geofenceEnabled : null;
+  staff.geofenceEnabled = Boolean(geofenceEnabled);
+  await staff.save();
+
+  await logActivity({
+    userId: user._id,
+    ownerId: user.ownerId,
+    action: ActivityActionEnum.USER_GEOFENCE_UPDATED,
+    entityType: "staff",
+    entityId: staff._id,
+    oldValues: { geofenceEnabled: oldVal },
+    newValues: { geofenceEnabled: staff.geofenceEnabled },
+    ip,
+  });
+
+  return stripStaff(staff);
 };
 
 export const setStaffStatus = async (id, status, user, ip) => {
   const staff = await UserModel.findOne({
     _id: id,
     ownerId: user.ownerId,
-    role: RoleEnum.STAFF,
+    role: { $in: BRANCH_SCOPED_ROLES },
   });
   if (!staff) throw NotFoundException({ message: "Staff member not found" });
 
@@ -278,7 +402,7 @@ export const setStaffStatus = async (id, status, user, ip) => {
     const sub = await getLatestTenantSubscription(user.ownerId);
     const activeStaff = await UserModel.countDocuments({
       ownerId: user.ownerId,
-      role: RoleEnum.STAFF,
+      role: { $in: BRANCH_SCOPED_ROLES },
       status: UserStatusEnum.ACTIVE,
     });
     if (sub && activeStaff >= sub.planSnapshot.maxStaff) {
@@ -317,7 +441,7 @@ export const resetStaffPassword = async (id, { newPassword }, user, ip) => {
   const staff = await UserModel.findOne({
     _id: id,
     ownerId: user.ownerId,
-    role: RoleEnum.STAFF,
+    role: { $in: BRANCH_SCOPED_ROLES },
   });
   if (!staff) throw NotFoundException({ message: "Staff member not found" });
 

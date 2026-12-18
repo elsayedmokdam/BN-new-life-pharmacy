@@ -17,7 +17,7 @@ import { smartPosMedicineSearch } from "./posSmartSearch.service.js";
 import { scanBarcodeForPos } from "./sale.service.js";
 
 const router = Router();
-router.use(authentication(), authorization(RoleEnum.OWNER, RoleEnum.STAFF));
+router.use(authentication(), authorization(RoleEnum.OWNER, RoleEnum.BRANCH_ADMIN, RoleEnum.STAFF));
 
 router.get("/smart-search", validation(posSmartSearchSchema), async (req, res) =>
   successResponse({

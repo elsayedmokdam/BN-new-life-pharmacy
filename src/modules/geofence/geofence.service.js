@@ -2,6 +2,7 @@ import mongoose from "mongoose";
 import {
   GEOFENCE_DEFAULT_RADIUS_METERS,
   GEOFENCE_FUTURE_SKEW_SECONDS,
+  GEOFENCE_HARD_MAX_ACCURACY_METERS,
   GEOFENCE_MAX_ACCURACY_METERS,
   GEOFENCE_MAX_LOCATION_AGE_SECONDS,
   GEOFENCE_MAX_RADIUS_METERS,
@@ -10,6 +11,7 @@ import {
 import {
   ActivityActionEnum,
   BranchStatusEnum,
+  isBranchScopedRole,
   RoleEnum,
 } from "../../common/enum/index.js";
 import { ForbiddenException } from "../../common/exceptions/index.js";
@@ -132,7 +134,9 @@ export const extractTargetBranchIdFromRequest = (req) => {
 };
 
 /**
- * Validates coordinates, accuracy threshold, and freshness timestamp of a reported location.
+ * Validates coordinates, freshness timestamp, and (optionally) flat accuracy ceiling.
+ * Inside `evaluateBranchGeofence`, set `enforceFlatAccuracy: false` so branch-aware
+ * uncertainty rules (`evaluateBranchAccuracyAndDistance`) decide based on (D, A, R).
  */
 export const validateReportedLocation = (
   rawLocation,
@@ -141,6 +145,7 @@ export const validateReportedLocation = (
     maxAgeSeconds = GEOFENCE_MAX_LOCATION_AGE_SECONDS,
     maxAccuracyMeters = GEOFENCE_MAX_ACCURACY_METERS,
     futureSkewSeconds = GEOFENCE_FUTURE_SKEW_SECONDS,
+    enforceFlatAccuracy = true,
   } = {},
 ) => {
   if (!rawLocation || typeof rawLocation !== "object") {
@@ -149,6 +154,8 @@ export const validateReportedLocation = (
       code: GEOFENCE_ERROR_CODES.LOCATION_REQUIRED,
       message: "Location access is required to use this application.",
       location: null,
+      measuredAccuracyMeters: null,
+      requiredMaxAccuracyMeters: maxAccuracyMeters,
     };
   }
 
@@ -163,6 +170,8 @@ export const validateReportedLocation = (
       code: GEOFENCE_ERROR_CODES.LOCATION_REQUIRED,
       message: "Location access is required to use this application.",
       location: null,
+      measuredAccuracyMeters: null,
+      requiredMaxAccuracyMeters: maxAccuracyMeters,
     };
   }
 
@@ -172,6 +181,8 @@ export const validateReportedLocation = (
       code: GEOFENCE_ERROR_CODES.LOCATION_INVALID,
       message: "Submitted location coordinates are invalid.",
       location: null,
+      measuredAccuracyMeters: null,
+      requiredMaxAccuracyMeters: maxAccuracyMeters,
     };
   }
 
@@ -179,8 +190,11 @@ export const validateReportedLocation = (
     return {
       valid: false,
       code: GEOFENCE_ERROR_CODES.LOCATION_STALE,
-      message: "Location timestamp is missing or outdated. Please refresh your location.",
+      message:
+        "Location timestamp is missing or outdated. Please refresh your location.",
       location: null,
+      measuredAccuracyMeters: null,
+      requiredMaxAccuracyMeters: maxAccuracyMeters,
     };
   }
 
@@ -189,8 +203,11 @@ export const validateReportedLocation = (
     return {
       valid: false,
       code: GEOFENCE_ERROR_CODES.LOCATION_STALE,
-      message: "Location information is outdated. Please enable location services and try again.",
+      message:
+        "Location information is outdated. Please enable location services and try again.",
       location: null,
+      measuredAccuracyMeters: null,
+      requiredMaxAccuracyMeters: maxAccuracyMeters,
     };
   }
 
@@ -198,18 +215,22 @@ export const validateReportedLocation = (
     return {
       valid: false,
       code: GEOFENCE_ERROR_CODES.LOW_ACCURACY,
-      message: "Location accuracy could not be verified. Please try again with GPS enabled.",
+      message:
+        "Location accuracy could not be verified. Please enable OS Location Services and try again.",
       location: null,
+      measuredAccuracyMeters: null,
+      requiredMaxAccuracyMeters: maxAccuracyMeters,
     };
   }
 
-  if (maxAccuracyMeters > 0 && accuracy > maxAccuracyMeters) {
+  if (enforceFlatAccuracy && maxAccuracyMeters > 0 && accuracy > maxAccuracyMeters) {
     return {
       valid: false,
       code: GEOFENCE_ERROR_CODES.LOW_ACCURACY,
-      message:
-        "Location accuracy is too low to verify your branch location. Please move to an open area or enable precise location.",
+      message: `Location accuracy (±${Math.round(accuracy)}m) is too uncertain to verify branch presence (required ≤ ±${maxAccuracyMeters}m).`,
       location: null,
+      measuredAccuracyMeters: Math.round(accuracy),
+      requiredMaxAccuracyMeters: maxAccuracyMeters,
     };
   }
 
@@ -218,6 +239,117 @@ export const validateReportedLocation = (
     code: null,
     message: null,
     location: { latitude, longitude, accuracy, timestamp },
+    measuredAccuracyMeters: Math.round(accuracy),
+    requiredMaxAccuracyMeters: maxAccuracyMeters,
+  };
+};
+
+/**
+ * Uncertainty-aware branch accuracy & distance evaluator:
+ * Considers actual distance D, reported accuracy uncertainty A, and configured branch radius R:
+ * 1. If D - A > R: even the closest edge of the uncertainty circle is outside -> OUT_OF_RANGE.
+ * 2. If A > hardMaxAccuracyMeters (1000m default): coarse ISP/IP fix -> LOW_ACCURACY.
+ * 3. If D + A <= R: entire uncertainty circle is safely enclosed inside the branch -> ALLOWED.
+ * 4. If D <= R (boundary overlap: D + A > R): allow only when A <= min(maxAccuracy, max(25, round(R * 0.5))).
+ * 5. If D > R:
+ *    - A > maxAccuracyMeters -> LOW_ACCURACY (uncertainty overlaps branch; too coarse to verify).
+ *    - A <= maxAccuracyMeters -> OUT_OF_RANGE (accurately outside branch).
+ */
+export const evaluateBranchAccuracyAndDistance = ({
+  distanceMeters,
+  accuracyMeters,
+  allowedRadius,
+  maxAccuracyMeters = GEOFENCE_MAX_ACCURACY_METERS,
+  hardMaxAccuracyMeters = GEOFENCE_HARD_MAX_ACCURACY_METERS,
+}) => {
+  const D = distanceMeters;
+  const A = accuracyMeters;
+  const R = allowedRadius;
+  const boundaryCap = Math.min(
+    maxAccuracyMeters,
+    Math.max(25, Math.round(R * 0.5)),
+  );
+  const measuredAccuracyMeters = Math.round(A);
+
+  // 1. Provably outside even accounting for full uncertainty radius
+  if (D - A > R) {
+    return {
+      allowed: false,
+      code: GEOFENCE_ERROR_CODES.OUT_OF_RANGE,
+      measuredAccuracyMeters,
+      requiredMaxAccuracyMeters: maxAccuracyMeters,
+      allowedRadiusMeters: R,
+      message:
+        "You are outside the permitted location of your pharmacy branch. Please move closer to your assigned branch and try again.",
+    };
+  }
+
+  // 2. Hard upper ceiling against coarse ISP/IP triangulation regardless of branch radius
+  if (hardMaxAccuracyMeters > 0 && A > hardMaxAccuracyMeters) {
+    return {
+      allowed: false,
+      code: GEOFENCE_ERROR_CODES.LOW_ACCURACY,
+      measuredAccuracyMeters,
+      requiredMaxAccuracyMeters: Math.min(maxAccuracyMeters, R),
+      allowedRadiusMeters: R,
+      message: `Location accuracy (±${measuredAccuracyMeters}m) is too uncertain to verify your branch presence.`,
+    };
+  }
+
+  // 3. Entire uncertainty circle is mathematically enclosed within the branch boundary
+  if (D + A <= R) {
+    return {
+      allowed: true,
+      code: "GEOFENCE_VERIFIED",
+      measuredAccuracyMeters,
+      requiredMaxAccuracyMeters: maxAccuracyMeters,
+      allowedRadiusMeters: R,
+      message: null,
+    };
+  }
+
+  // 4. Reported center is inside R, but uncertainty circle overlaps the boundary
+  if (D <= R) {
+    if (A <= boundaryCap) {
+      return {
+        allowed: true,
+        code: "GEOFENCE_VERIFIED",
+        measuredAccuracyMeters,
+        requiredMaxAccuracyMeters: boundaryCap,
+        allowedRadiusMeters: R,
+        message: null,
+      };
+    }
+    return {
+      allowed: false,
+      code: GEOFENCE_ERROR_CODES.LOW_ACCURACY,
+      measuredAccuracyMeters,
+      requiredMaxAccuracyMeters: boundaryCap,
+      allowedRadiusMeters: R,
+      message: `Location accuracy (±${measuredAccuracyMeters}m) is too uncertain near the branch boundary (required ≤ ±${boundaryCap}m for a ${Math.round(R)}m branch radius).`,
+    };
+  }
+
+  // 5. Reported center is outside R, while D - A <= R (uncertainty overlaps branch)
+  if (A > maxAccuracyMeters) {
+    return {
+      allowed: false,
+      code: GEOFENCE_ERROR_CODES.LOW_ACCURACY,
+      measuredAccuracyMeters,
+      requiredMaxAccuracyMeters: maxAccuracyMeters,
+      allowedRadiusMeters: R,
+      message: `Location accuracy (±${measuredAccuracyMeters}m) is too uncertain to verify branch presence (required ≤ ±${maxAccuracyMeters}m).`,
+    };
+  }
+
+  return {
+    allowed: false,
+    code: GEOFENCE_ERROR_CODES.OUT_OF_RANGE,
+    measuredAccuracyMeters,
+    requiredMaxAccuracyMeters: maxAccuracyMeters,
+    allowedRadiusMeters: R,
+    message:
+      "You are outside the permitted location of your pharmacy branch. Please move closer to your assigned branch and try again.",
   };
 };
 
@@ -237,6 +369,7 @@ export const evaluateBranchGeofence = ({
   nowMs = Date.now(),
   maxAgeSeconds = GEOFENCE_MAX_LOCATION_AGE_SECONDS,
   maxAccuracyMeters = GEOFENCE_MAX_ACCURACY_METERS,
+  hardMaxAccuracyMeters = GEOFENCE_HARD_MAX_ACCURACY_METERS,
   futureSkewSeconds = GEOFENCE_FUTURE_SKEW_SECONDS,
 }) => {
   const user = toPlainRecord(rawUser);
@@ -284,13 +417,32 @@ export const evaluateBranchGeofence = ({
     };
   }
 
-  // 3. Regular Staff (Pharmacists / Staff / Cashiers)
+  // 3. Branch-scoped users (Staff & Branch Admin)
+  const userPolicy =
+    typeof user.geofenceEnabled === "boolean" ? user.geofenceEnabled : null;
+
+  // Per-user Geofencing explicitly disabled by the Pharmacy Owner:
+  // User can log in and operate without location checks while remaining bound by RBAC & branch isolation.
+  if (userPolicy === false) {
+    return {
+      allowed: true,
+      exempt: false,
+      geofenceActive: false,
+      code: "GEOFENCE_USER_DISABLED",
+      message: null,
+      matchedBranchId: null,
+      checkedBranchId: targetBranchId ? String(targetBranchId) : null,
+      distanceMeters: null,
+      allowedRadius: null,
+    };
+  }
+
   const ownerIdStr = user.ownerId ? String(user.ownerId) : null;
   const assignedSet = new Set(
     (user.assignedBranchIds ?? []).map((id) => String(id)),
   );
 
-  // Filter strictly to active branches belonging to this tenant and assigned to this staff member
+  // Filter strictly to active branches belonging to this tenant and assigned to this user
   const eligibleBranches = (branches ?? [])
     .map((b) => toPlainRecord(b))
     .filter(
@@ -303,6 +455,7 @@ export const evaluateBranchGeofence = ({
     );
 
   // If request explicitly targets an assigned branch, evaluate strictly against that branch
+  // (never trust a client-supplied targetBranchId outside server-trusted assignedSet)
   const targetedBranch =
     targetBranchId && assignedSet.has(String(targetBranchId))
       ? eligibleBranches.find((b) => String(b._id) === String(targetBranchId)) ??
@@ -313,11 +466,30 @@ export const evaluateBranchGeofence = ({
     ? [targetedBranch]
     : eligibleBranches;
 
-  const enabledBranches = branchesToEvaluate.filter(
-    (b) => b.geofenceEnabled === true,
-  );
+  // Per-user policy interaction with branch-level configuration:
+  // - userPolicy === true: Owner explicitly enabled Geofencing for this user -> enforce on evaluated assigned branch(es)
+  // - userPolicy === null: Backward-compatible default -> inherit branch.geofenceEnabled === true
+  const enabledBranches =
+    userPolicy === true
+      ? branchesToEvaluate
+      : branchesToEvaluate.filter((b) => b.geofenceEnabled === true);
 
-  // Geofencing disabled on evaluated branch(es) -> allow without requiring location
+  if (userPolicy === true && enabledBranches.length === 0) {
+    return {
+      allowed: false,
+      exempt: false,
+      geofenceActive: true,
+      code: GEOFENCE_ERROR_CODES.NO_ASSIGNED_BRANCH,
+      message:
+        "Geofencing is enabled for your account, but you have no active assigned branch. Please contact the pharmacy owner.",
+      matchedBranchId: null,
+      checkedBranchId: targetBranchId ? String(targetBranchId) : null,
+      distanceMeters: null,
+      allowedRadius: null,
+    };
+  }
+
+  // Geofencing disabled on evaluated branch(es) (legacy null user policy) -> allow without requiring location
   if (enabledBranches.length === 0) {
     return {
       allowed: true,
@@ -351,12 +523,13 @@ export const evaluateBranchGeofence = ({
     };
   }
 
-  // Validate submitted user location
+  // Validate coordinates & timestamp (branch-aware accuracy is checked per branch below)
   const validation = validateReportedLocation(reportedLocation, {
     nowMs,
     maxAgeSeconds,
     maxAccuracyMeters,
     futureSkewSeconds,
+    enforceFlatAccuracy: false,
   });
   if (!validation.valid) {
     return {
@@ -369,10 +542,14 @@ export const evaluateBranchGeofence = ({
       checkedBranchId: String(configuredEnabled[0]._id),
       distanceMeters: null,
       allowedRadius: null,
+      measuredAccuracyMeters: validation.measuredAccuracyMeters ?? null,
+      requiredMaxAccuracyMeters:
+        validation.requiredMaxAccuracyMeters ?? maxAccuracyMeters,
+      allowedRadiusMeters: null,
     };
   }
 
-  const { latitude, longitude } = validation.location;
+  const { latitude, longitude, accuracy } = validation.location;
   let nearest = null;
 
   for (const branch of configuredEnabled) {
@@ -390,16 +567,24 @@ export const evaluateBranchGeofence = ({
       branch.location.longitude,
     );
 
+    const decision = evaluateBranchAccuracyAndDistance({
+      distanceMeters: distance,
+      accuracyMeters: accuracy,
+      allowedRadius: radius,
+      maxAccuracyMeters,
+      hardMaxAccuracyMeters,
+    });
+
     if (!nearest || distance < nearest.distanceMeters) {
       nearest = {
         branchId: String(branch._id),
         distanceMeters: distance,
         allowedRadius: radius,
+        decision,
       };
     }
 
-    // Inclusive boundary check: distance <= allowedRadius is allowed
-    if (distance <= radius) {
+    if (decision.allowed) {
       return {
         allowed: true,
         exempt: false,
@@ -410,16 +595,21 @@ export const evaluateBranchGeofence = ({
         checkedBranchId: String(branch._id),
         distanceMeters: Math.round(distance * 100) / 100,
         allowedRadius: radius,
+        measuredAccuracyMeters: decision.measuredAccuracyMeters,
+        requiredMaxAccuracyMeters: decision.requiredMaxAccuracyMeters,
+        allowedRadiusMeters: radius,
       };
     }
   }
 
+  const bestDecision = nearest?.decision;
   return {
     allowed: false,
     exempt: false,
     geofenceActive: true,
-    code: GEOFENCE_ERROR_CODES.OUT_OF_RANGE,
+    code: bestDecision?.code ?? GEOFENCE_ERROR_CODES.OUT_OF_RANGE,
     message:
+      bestDecision?.message ??
       "You are outside the permitted location of your pharmacy branch. Please move closer to your assigned branch and try again.",
     matchedBranchId: null,
     checkedBranchId: nearest?.branchId ?? String(configuredEnabled[0]._id),
@@ -428,6 +618,11 @@ export const evaluateBranchGeofence = ({
         ? Math.round(nearest.distanceMeters)
         : null,
     allowedRadius: nearest?.allowedRadius ?? null,
+    measuredAccuracyMeters:
+      bestDecision?.measuredAccuracyMeters ?? Math.round(accuracy),
+    requiredMaxAccuracyMeters:
+      bestDecision?.requiredMaxAccuracyMeters ?? maxAccuracyMeters,
+    allowedRadiusMeters: nearest?.allowedRadius ?? null,
   };
 };
 
@@ -579,6 +774,15 @@ export const verifyUserGeofenceAccess = async ({
       details: {
         geofenceRequired: true,
         code: result.code,
+        ...(typeof result.measuredAccuracyMeters === "number"
+          ? { measuredAccuracyMeters: result.measuredAccuracyMeters }
+          : {}),
+        ...(typeof result.requiredMaxAccuracyMeters === "number"
+          ? { requiredMaxAccuracyMeters: result.requiredMaxAccuracyMeters }
+          : {}),
+        ...(typeof result.allowedRadiusMeters === "number"
+          ? { allowedRadiusMeters: result.allowedRadiusMeters }
+          : {}),
       },
     });
   }
@@ -601,7 +805,7 @@ export const logClientGeofenceEvent = async ({
   const safeBranchId =
     branchId &&
     OBJECT_ID_RX.test(String(branchId)) &&
-    (user.role !== RoleEnum.STAFF ||
+    (!isBranchScopedRole(user.role) ||
       (user.assignedBranchIds ?? []).includes(String(branchId)))
       ? branchId
       : null;
@@ -639,7 +843,7 @@ export const sanitizeBranchForRole = (rawBranch, role) => {
       ? branch.allowedRadius
       : GEOFENCE_DEFAULT_RADIUS_METERS;
 
-  if (role === RoleEnum.STAFF) {
+  if (isBranchScopedRole(role)) {
     const rest = { ...branch };
     delete rest.location;
     return {

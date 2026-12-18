@@ -28,7 +28,7 @@ const router = Router();
 // Base auth + role check + Layer 2 employee permissions (Owner always passes requirePermission)
 router.use(
   authentication(),
-  authorization(RoleEnum.OWNER, RoleEnum.STAFF),
+  authorization(RoleEnum.OWNER, RoleEnum.BRANCH_ADMIN, RoleEnum.STAFF),
   requirePermission("canUseAiPrescriptionScanner"),
   requirePermission("canCreateSales"),
 );

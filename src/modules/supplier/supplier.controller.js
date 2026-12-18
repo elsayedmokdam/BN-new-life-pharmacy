@@ -37,7 +37,7 @@ import {
 import { buildSupplierStatementPdf } from "./supplierStatement.pdf.js";
 
 const router = Router();
-router.use(authentication(), authorization(RoleEnum.OWNER, RoleEnum.STAFF));
+router.use(authentication(), authorization(RoleEnum.OWNER, RoleEnum.BRANCH_ADMIN, RoleEnum.STAFF));
 
 router.get("/", validation(listSuppliersSchema), async (req, res) =>
   successResponse({

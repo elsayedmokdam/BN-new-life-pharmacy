@@ -7,6 +7,7 @@ import {
   SaleStatusEnum,
   TransferStatusEnum,
   UserStatusEnum,
+  BRANCH_SCOPED_ROLES,
 } from "../../common/enum/index.js";
 import { NotFoundException } from "../../common/exceptions/index.js";
 import { logActivity } from "../../common/services/activity.service.js";
@@ -91,7 +92,7 @@ export const resolveForecastAlertRecipients = async (ownerId, branchId) => {
     const authorizedStaff = await UserModel.find({
       _id: { $in: staffIds },
       ownerId: oid,
-      role: RoleEnum.STAFF,
+      role: { $in: BRANCH_SCOPED_ROLES },
       status: UserStatusEnum.ACTIVE,
       "permissions.canViewStockAlerts": true,
     })

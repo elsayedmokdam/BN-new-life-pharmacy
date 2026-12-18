@@ -1,7 +1,9 @@
 import { z } from "zod";
 import { generalValidationFields as f } from "../../common/validation.js";
-import { UserStatusEnum } from "../../common/enum/index.js";
+import { BRANCH_SCOPED_ROLES, UserStatusEnum } from "../../common/enum/index.js";
 import { BOOLEAN_PERMISSION_KEYS } from "../../common/permissions.catalog.js";
+
+const branchRoleSchema = z.enum(BRANCH_SCOPED_ROLES);
 
 const permissionsSchema = (lang) => {
   const shape = { maxDiscountBps: f.rateBps(lang).optional() };
@@ -16,6 +18,8 @@ export const listStaffSchema = (lang) =>
     query: z.strictObject({
       ...f.pagination,
       status: z.enum(Object.values(UserStatusEnum)).optional(),
+      role: branchRoleSchema.optional(),
+      geofenceEnabled: z.enum(["true", "false"]).optional(),
       branchId: f.optionalId(lang),
     }),
     headers: f.header(),
@@ -36,6 +40,8 @@ export const createStaffSchema = (lang) =>
         phone: f.optionalPhone(lang),
         password: f.password(lang),
         confirmPassword: f.password(lang),
+        role: branchRoleSchema.optional(),
+        geofenceEnabled: z.boolean().nullable().optional(),
         branchIds: z.array(f.mongoId(lang)).min(1, "Assign at least one branch"),
         permissions: permissionsSchema(lang),
       }),
@@ -58,8 +64,19 @@ export const updateStaffSchema = (lang) =>
       fullName: f.name(lang).optional(),
       email: f.email(lang).optional(),
       phone: f.optionalPhone(lang),
+      role: branchRoleSchema.optional(),
+      geofenceEnabled: z.boolean().nullable().optional(),
       branchIds: z.array(f.mongoId(lang)).min(1).optional(),
       permissions: permissionsSchema(lang),
+    }),
+    headers: f.header(),
+  });
+
+export const staffGeofenceSchema = (lang) =>
+  z.object({
+    params: z.strictObject({ id: f.mongoId(lang) }),
+    body: z.strictObject({
+      geofenceEnabled: z.boolean(),
     }),
     headers: f.header(),
   });

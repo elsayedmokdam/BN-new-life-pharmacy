@@ -69,7 +69,7 @@ router.use(authentication());
 
 router.get(
   "/platform/contact",
-  authorization(RoleEnum.SUPER_ADMIN, RoleEnum.OWNER, RoleEnum.STAFF),
+  authorization(RoleEnum.SUPER_ADMIN, RoleEnum.OWNER, RoleEnum.BRANCH_ADMIN, RoleEnum.STAFF),
   async (req, res) => {
     const data =
       req.user.role === RoleEnum.SUPER_ADMIN
@@ -124,7 +124,7 @@ router.patch(
 
 router.get(
   "/profile",
-  authorization(RoleEnum.OWNER, RoleEnum.STAFF),
+  authorization(RoleEnum.OWNER, RoleEnum.BRANCH_ADMIN, RoleEnum.STAFF),
   async (req, res) =>
     successResponse({
       res,
@@ -134,7 +134,7 @@ router.get(
 
 router.patch(
   "/profile",
-  authorization(RoleEnum.OWNER, RoleEnum.STAFF),
+  authorization(RoleEnum.OWNER, RoleEnum.BRANCH_ADMIN, RoleEnum.STAFF),
   requirePermission("canManageSettings"),
   validation(updatePharmacyProfileSchema),
   async (req, res) =>
@@ -147,7 +147,7 @@ router.patch(
 
 router.post(
   "/profile/logo",
-  authorization(RoleEnum.OWNER, RoleEnum.STAFF),
+  authorization(RoleEnum.OWNER, RoleEnum.BRANCH_ADMIN, RoleEnum.STAFF),
   requirePermission("canManageSettings"),
   fileUploadMiddleware({
     fieldName: "logo",
@@ -165,7 +165,7 @@ router.post(
 
 router.delete(
   "/profile/logo",
-  authorization(RoleEnum.OWNER, RoleEnum.STAFF),
+  authorization(RoleEnum.OWNER, RoleEnum.BRANCH_ADMIN, RoleEnum.STAFF),
   requirePermission("canManageSettings"),
   async (req, res) =>
     successResponse({
@@ -177,7 +177,7 @@ router.delete(
 
 router.get(
   "/business",
-  authorization(RoleEnum.OWNER, RoleEnum.STAFF),
+  authorization(RoleEnum.OWNER, RoleEnum.BRANCH_ADMIN, RoleEnum.STAFF),
   async (req, res) => {
     const s = await getTenantSettings(req.user.ownerId);
     return successResponse({
@@ -189,7 +189,7 @@ router.get(
 
 router.patch(
   "/business",
-  authorization(RoleEnum.OWNER, RoleEnum.STAFF),
+  authorization(RoleEnum.OWNER, RoleEnum.BRANCH_ADMIN, RoleEnum.STAFF),
   requirePermission("canManageSettings"),
   validation(updateBusinessSettingsSchema),
   async (req, res) => {

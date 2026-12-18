@@ -26,7 +26,7 @@ import { buildDailyClosingPdf } from "../sale/invoice.pdf.js";
 import { resolveTenantBranding } from "../settings/branding.service.js";
 
 const router = Router();
-router.use(authentication(), authorization(RoleEnum.OWNER, RoleEnum.STAFF));
+router.use(authentication(), authorization(RoleEnum.OWNER, RoleEnum.BRANCH_ADMIN, RoleEnum.STAFF));
 
 router.get(
   "/preview",

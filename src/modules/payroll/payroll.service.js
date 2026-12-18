@@ -11,6 +11,7 @@ import {
   PaymentMethodEnum,
   RoleEnum,
   ShiftStatusEnum,
+  BRANCH_SCOPED_ROLES,
 } from "../../common/enum/index.js";
 import {
   BadRequestException,
@@ -228,7 +229,7 @@ const assertTenantStaffMember = async (ownerId, employeeId, session = null) => {
   const q = UserModel.findOne({
     _id: employeeId,
     ownerId,
-    role: RoleEnum.STAFF,
+    role: { $in: BRANCH_SCOPED_ROLES },
   }).select("_id fullName email phone status");
   if (session) q.session(session);
   const emp = await q.lean();
@@ -241,7 +242,7 @@ const assertTenantStaffMember = async (ownerId, employeeId, session = null) => {
 export const listEmployeePayrollOverview = async (query, user) => {
   const staff = await UserModel.find({
     ownerId: user.ownerId,
-    role: RoleEnum.STAFF,
+    role: { $in: BRANCH_SCOPED_ROLES },
   })
     .select("_id fullName email phone status")
     .sort({ fullName: 1 })

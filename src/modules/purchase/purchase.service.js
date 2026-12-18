@@ -6,6 +6,7 @@ import {
   RoleEnum,
   StockMovementTypeEnum,
   SupplierLedgerTypeEnum,
+  isBranchScopedRole,
 } from "../../common/enum/index.js";
 import { appendSupplierLedgerEntry } from "../supplier/supplierLedger.service.js";
 import {
@@ -260,7 +261,7 @@ export const createPurchase = async (input, user, ip) => {
   const seq = await nextSequence(`purchase_${user.ownerId}`);
   const invoiceNumber = `PUR-${String(seq).padStart(6, "0")}`;
   const status =
-    input.submitForReview || user.role === RoleEnum.STAFF
+    input.submitForReview || isBranchScopedRole(user.role)
       ? PurchaseStatusEnum.PENDING_REVIEW
       : PurchaseStatusEnum.DRAFT;
 
@@ -356,7 +357,7 @@ export const createPurchase = async (input, user, ip) => {
     return inv;
   });
 
-  if (status === PurchaseStatusEnum.PENDING_REVIEW && user.role === RoleEnum.STAFF) {
+  if (status === PurchaseStatusEnum.PENDING_REVIEW && isBranchScopedRole(user.role)) {
     await notifyOwner({
       ownerId: user.ownerId,
       branchId: input.branchId,

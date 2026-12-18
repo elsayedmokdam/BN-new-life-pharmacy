@@ -1,6 +1,9 @@
 import { Router } from "express";
 import multer from "multer";
-import { RoleEnum } from "../../common/enum/index.js";
+import {
+  RoleEnum,
+  isBranchScopedRole,
+} from "../../common/enum/index.js";
 import { BadRequestException, ForbiddenException } from "../../common/exceptions/index.js";
 import { successResponse } from "../../common/utils/index.js";
 import {
@@ -65,7 +68,7 @@ router.get("/", validation(listMedicinesSchema), async (req, res) =>
 
 router.get(
   "/lookup",
-  authorization(RoleEnum.OWNER, RoleEnum.STAFF),
+  authorization(RoleEnum.OWNER, RoleEnum.BRANCH_ADMIN, RoleEnum.STAFF),
   validation(lookupMedicineSchema),
   async (req, res) =>
     successResponse({
@@ -131,7 +134,7 @@ const allowMedicineCreation = (req, res, next) => {
   const role = req.user?.role;
   if (role === RoleEnum.SUPER_ADMIN || role === RoleEnum.OWNER) return next();
   if (
-    role === RoleEnum.STAFF &&
+    isBranchScopedRole(role) &&
     (req.user?.permissions?.canCreateMedicines === true ||
       req.user?.permissions?.canCreatePurchases !== false)
   ) {
@@ -146,7 +149,7 @@ const allowBarcodeRegistration = (req, res, next) => {
   const role = req.user?.role;
   if (role === RoleEnum.SUPER_ADMIN || role === RoleEnum.OWNER) return next();
   if (
-    role === RoleEnum.STAFF &&
+    isBranchScopedRole(role) &&
     (req.user?.permissions?.canRegisterBarcodes === true ||
       req.user?.permissions?.canCreatePurchases !== false)
   ) {

@@ -11,6 +11,7 @@ import {
 } from "../../config.js";
 import {
   ActivityActionEnum,
+  isBranchScopedRole,
   RoleEnum,
   UserStatusEnum,
 } from "../../common/enum/index.js";
@@ -83,10 +84,14 @@ export const publicUser = (u) => ({
   role: u.role,
   ownerId: u.ownerId ?? null,
   status: u.status,
-  permissions:
-    u.role === RoleEnum.STAFF
-      ? resolveEffectivePermissions(u.permissions)
-      : undefined,
+  geofenceEnabled: isBranchScopedRole(u.role)
+    ? typeof u.geofenceEnabled === "boolean"
+      ? u.geofenceEnabled
+      : null
+    : undefined,
+  permissions: isBranchScopedRole(u.role)
+    ? resolveEffectivePermissions(u.permissions)
+    : undefined,
   preferences: u.preferences ?? { language: "ar", theme: "system" },
   mfaEnabled: !!u.mfaEnabled,
   lastLoginAt: u.lastLoginAt,
@@ -303,7 +308,7 @@ export const login = async ({ email, password, location }, { ip, userAgent }) =>
     throw ForbiddenException({ message: "This account has been deactivated" });
   }
 
-  if (user.role === RoleEnum.STAFF) {
+  if (isBranchScopedRole(user.role)) {
     const owner = await UserModel.findById(user.ownerId)
       .select("status")
       .lean();
@@ -391,7 +396,7 @@ export const verifyOtp = async (
   if (!user || user.status !== UserStatusEnum.ACTIVE)
     throw ForbiddenException({ message: "This account has been deactivated" });
 
-  if (user.role === RoleEnum.STAFF) {
+  if (isBranchScopedRole(user.role)) {
     const owner = await UserModel.findById(user.ownerId)
       .select("status")
       .lean();
@@ -479,7 +484,7 @@ export const me = async (user) => {
     branches = await PharmacyModel.find({ ownerId: user.ownerId })
       .sort({ name: 1 })
       .lean();
-  } else if (user.role === RoleEnum.STAFF) {
+  } else if (isBranchScopedRole(user.role)) {
     const links = await StaffPharmacyModel.find({
       staffId: user._id,
       ownerId: user.ownerId,
@@ -498,7 +503,7 @@ export const me = async (user) => {
   let subscription = null;
   let pharmacyProfile = null;
   let workspaceVisibility = null;
-  if (user.role === RoleEnum.OWNER || user.role === RoleEnum.STAFF) {
+  if (user.role === RoleEnum.OWNER || isBranchScopedRole(user.role)) {
     const [sub, branding, ownerWs] = await Promise.all([
       getLatestTenantSubscription(user.ownerId),
       resolveTenantBranding(user.ownerId),

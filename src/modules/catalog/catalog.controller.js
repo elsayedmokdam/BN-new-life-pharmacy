@@ -1,6 +1,9 @@
 import { Router } from "express";
 import multer from "multer";
-import { RoleEnum } from "../../common/enum/index.js";
+import {
+  RoleEnum,
+  isBranchScopedRole,
+} from "../../common/enum/index.js";
 import {
   BadRequestException,
   ForbiddenException,
@@ -43,7 +46,7 @@ const allowCatalogLink = (req, res, next) => {
   const role = req.user?.role;
   if (role === RoleEnum.SUPER_ADMIN || role === RoleEnum.OWNER) return next();
   if (
-    role === RoleEnum.STAFF &&
+    isBranchScopedRole(role) &&
     (req.user?.permissions?.canCreateMedicines === true ||
       req.user?.permissions?.canCreatePurchases !== false)
   ) {

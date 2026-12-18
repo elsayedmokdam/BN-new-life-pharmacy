@@ -28,7 +28,7 @@ import {
 } from "./branch.service.js";
 
 const router = Router();
-router.use(authentication(), authorization(RoleEnum.OWNER, RoleEnum.STAFF));
+router.use(authentication(), authorization(RoleEnum.OWNER, RoleEnum.BRANCH_ADMIN, RoleEnum.STAFF));
 
 router.get("/", validation(listBranchesSchema), async (req, res) =>
   successResponse({ res, data: await listBranches(req.validated.query, req.user) }),

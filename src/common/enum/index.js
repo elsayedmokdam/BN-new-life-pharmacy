@@ -2,8 +2,18 @@
 export const RoleEnum = {
   SUPER_ADMIN: "super_admin",
   OWNER: "owner",
+  BRANCH_ADMIN: "branch_admin",
   STAFF: "staff",
 };
+
+/** Branch-scoped employee roles managed by the Pharmacy Owner (never Owner or Super Admin). */
+export const BRANCH_SCOPED_ROLES = Object.freeze([
+  RoleEnum.STAFF,
+  RoleEnum.BRANCH_ADMIN,
+]);
+
+export const isBranchScopedRole = (role) =>
+  role === RoleEnum.STAFF || role === RoleEnum.BRANCH_ADMIN;
 
 export const UserStatusEnum = {
   ACTIVE: "active",
@@ -680,9 +690,12 @@ export const ActivityActionEnum = {
   BRANCH_STATUS_CHANGED: "branch_status_changed",
   STAFF_CREATED: "staff_created",
   STAFF_UPDATED: "staff_updated",
+  STAFF_ROLE_CHANGED: "staff_role_changed",
+  STAFF_BRANCHES_CHANGED: "staff_branches_changed",
   STAFF_PERMISSIONS_CHANGED: "staff_permissions_changed",
   STAFF_STATUS_CHANGED: "staff_status_changed",
   STAFF_PASSWORD_RESET: "staff_password_reset",
+  USER_GEOFENCE_UPDATED: "user_geofence_updated",
   MEDICINE_CREATED: "medicine_created",
   MEDICINE_UPDATED: "medicine_updated",
   MEDICINE_ARCHIVED: "medicine_archived",

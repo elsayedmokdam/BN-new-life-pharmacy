@@ -18,6 +18,7 @@ import {
   ShiftStatusEnum,
   StockMovementTypeEnum,
   UserStatusEnum,
+  isBranchScopedRole,
 } from "../../common/enum/index.js";
 import {
   BadRequestException,
@@ -638,7 +639,7 @@ export const createSale = async (input, user, ip) => {
       }
 
       // Enforce staff line-level discount authorization (track exceedance so supervisor credentials are ALWAYS verified)
-      if (lineDiscount > 0 && user.role === RoleEnum.STAFF) {
+      if (lineDiscount > 0 && isBranchScopedRole(user.role)) {
         const maxAllowed = user.permissions?.canApplyDiscounts
           ? percentOf(lineGross, user.permissions.maxDiscountBps ?? 0)
           : -1;
@@ -983,7 +984,7 @@ export const createSale = async (input, user, ip) => {
     const isDelivery = input.invoiceType === SaleInvoiceTypeEnum.DELIVERY;
     if (
       isDelivery &&
-      user.role === RoleEnum.STAFF &&
+      isBranchScopedRole(user.role) &&
       user.permissions?.canManageDeliveryInvoices === false
     ) {
       throw ForbiddenException({
@@ -2733,7 +2734,7 @@ export const listReturnInspections = async (query, user) => {
     .populate("salesReturnId", "returnNumber returnedAt")
     .populate("inspectedBy", "fullName")
     .lean();
-  if (user.role === RoleEnum.STAFF) {
+  if (isBranchScopedRole(user.role)) {
     return rows.map(({ unitCostMinor: _hidden, ...rest }) => rest);
   }
   return rows;

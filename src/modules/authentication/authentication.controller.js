@@ -198,6 +198,9 @@ router.post(
         code: result.code,
         message: result.message,
         checkedBranchId: result.checkedBranchId,
+        measuredAccuracyMeters: result.measuredAccuracyMeters ?? null,
+        requiredMaxAccuracyMeters: result.requiredMaxAccuracyMeters ?? null,
+        allowedRadiusMeters: result.allowedRadiusMeters ?? null,
         verifiedAt: new Date().toISOString(),
       },
     });
