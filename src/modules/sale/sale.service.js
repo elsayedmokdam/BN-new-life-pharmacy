@@ -93,6 +93,7 @@ import {
   CATALOG_SYNC_SOURCES,
   syncBarcodesForInvoiceSafe,
 } from "../catalog/barcodeSync.service.js";
+import { isWhatsappEnabled } from "../../config.js";
 import {
   dispatchDeliveryWhatsappNotification,
   dispatchSalesInvoiceWhatsappNotification,
@@ -1438,33 +1439,35 @@ export const createSale = async (input, user, ip) => {
 
   const savedSale = await getSale(createdId, user);
 
-  // Non-blocking tenant-isolated WhatsApp customer confirmation (never rolls back sale)
-  setImmediate(async () => {
-    try {
-      const custId = savedSale?.customerId?._id ?? savedSale?.customerId ?? null;
-      const customerDoc = custId
-        ? await CustomerModel.findOne({ _id: custId, ownerId: user.ownerId })
-            .select("_id name phone whatsappOptOut")
-            .lean()
-        : null;
-      if (savedSale?.invoiceType === SaleInvoiceTypeEnum.DELIVERY) {
-        await dispatchDeliveryWhatsappNotification({
-          ownerId: user.ownerId,
-          sale: savedSale,
-          customer: customerDoc,
-          deliveryStatus: savedSale.deliveryStatus || DeliveryStatusEnum.PREPARING,
-        });
-      } else if (customerDoc) {
-        await dispatchSalesInvoiceWhatsappNotification({
-          ownerId: user.ownerId,
-          sale: savedSale,
-          customer: customerDoc,
-        });
+  // Non-blocking tenant-isolated WhatsApp customer confirmation (TEMPORARILY DISABLED when WHATSAPP_ENABLED=false)
+  if (isWhatsappEnabled()) {
+    setImmediate(async () => {
+      try {
+        const custId = savedSale?.customerId?._id ?? savedSale?.customerId ?? null;
+        const customerDoc = custId
+          ? await CustomerModel.findOne({ _id: custId, ownerId: user.ownerId })
+              .select("_id name phone whatsappOptOut")
+              .lean()
+          : null;
+        if (savedSale?.invoiceType === SaleInvoiceTypeEnum.DELIVERY) {
+          await dispatchDeliveryWhatsappNotification({
+            ownerId: user.ownerId,
+            sale: savedSale,
+            customer: customerDoc,
+            deliveryStatus: savedSale.deliveryStatus || DeliveryStatusEnum.PREPARING,
+          });
+        } else if (customerDoc) {
+          await dispatchSalesInvoiceWhatsappNotification({
+            ownerId: user.ownerId,
+            sale: savedSale,
+            customer: customerDoc,
+          });
+        }
+      } catch {
+        /* non-blocking */
       }
-    } catch {
-      /* non-blocking */
-    }
-  });
+    });
+  }
 
   return { sale: savedSale, duplicate: false };
 };

@@ -1,3 +1,4 @@
+import { isWhatsappEnabled } from "../../config.js";
 import { ActivityActionEnum, RoleEnum } from "../../common/enum/index.js";
 import { BadRequestException } from "../../common/exceptions/index.js";
 import { logActivity } from "../../common/services/activity.service.js";
@@ -90,9 +91,12 @@ export const buildEligibleWorkspaceCatalog = (
   subscription,
   role = RoleEnum.OWNER,
 ) => {
-  const navSections = WORKSPACE_NAV_CATALOG.filter((item) =>
-    isItemAllowedBySubscription(item, subscription, role),
-  );
+  const navSections = WORKSPACE_NAV_CATALOG.filter((item) => {
+    if (item.key === "whatsappIntegration" && !isWhatsappEnabled()) {
+      return false;
+    }
+    return isItemAllowedBySubscription(item, subscription, role);
+  });
   const dashboardWidgets = WORKSPACE_DASHBOARD_WIDGET_CATALOG.filter((item) =>
     isItemAllowedBySubscription(item, subscription, role),
   );

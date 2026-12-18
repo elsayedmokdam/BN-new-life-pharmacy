@@ -9,7 +9,7 @@ import {
   SubscriptionStatusEnum,
   WhatsappFrequencyEnum,
 } from "../enum/index.js";
-import { BUSINESS_TIMEZONE } from "../../config.js";
+import { BUSINESS_TIMEZONE, isWhatsappEnabled } from "../../config.js";
 import {
   NotificationSettingModel,
   SchedulerLockModel,
@@ -215,16 +215,19 @@ export const checkSubscriptionExpirations = async (now = new Date()) => {
       entityType: "subscription",
       entityId: sub._id,
     });
-    // Platform-level subscription expiration alert (explicitly uses platform WhatsApp channel)
-    await dispatchPlatformSubscriptionWhatsappAlert({
-      ownerId: sub.ownerId,
-      pharmacyName,
-      planName,
-      expirationDate: expDateStr,
-      remainingDays,
-      isExpired: isExpiredNow,
-      alertKey,
-    }).catch(() => {});
+    // Platform-level subscription expiration WhatsApp alert (skipped while WHATSAPP_ENABLED=false;
+    // in-app `notifyOwner` alerts above remain fully active)
+    if (isWhatsappEnabled()) {
+      await dispatchPlatformSubscriptionWhatsappAlert({
+        ownerId: sub.ownerId,
+        pharmacyName,
+        planName,
+        expirationDate: expDateStr,
+        remainingDays,
+        isExpired: isExpiredNow,
+        alertKey,
+      }).catch(() => {});
+    }
     sent += 1;
   }
 
@@ -244,30 +247,33 @@ export const runScheduledChecks = async () => {
       console.error("Subscription expiration check failed:", e.message),
     );
 
-    // Scheduled WhatsApp dead-stock digests
-    try {
-      const waSettings = await NotificationSettingModel.find({
-        whatsappEnabled: true,
-        whatsappDeadStockEnabled: true,
-        whatsappPhone: { $exists: true, $ne: "" },
-      }).lean();
+    // Scheduled WhatsApp dead-stock digests (TEMPORARILY DISABLED when WHATSAPP_ENABLED=false
+    // pending Meta Business Verification so background jobs never retry Meta requests)
+    if (isWhatsappEnabled()) {
+      try {
+        const waSettings = await NotificationSettingModel.find({
+          whatsappEnabled: true,
+          whatsappDeadStockEnabled: true,
+          whatsappPhone: { $exists: true, $ne: "" },
+        }).lean();
 
-      for (const ns of waSettings) {
-        const minGapMs =
-          ns.whatsappFrequency === WhatsappFrequencyEnum.DAILY
-            ? 23 * 3600_000
-            : 6.5 * 86_400_000;
-        const last = ns.lastWhatsappDeadStockSentAt
-          ? new Date(ns.lastWhatsappDeadStockSentAt).getTime()
-          : 0;
-        if (Date.now() - last >= minGapMs) {
-          await sendDeadStockDigest({ ownerId: ns.ownerId, _id: ns.ownerId }).catch(
-            () => {},
-          );
+        for (const ns of waSettings) {
+          const minGapMs =
+            ns.whatsappFrequency === WhatsappFrequencyEnum.DAILY
+              ? 23 * 3600_000
+              : 6.5 * 86_400_000;
+          const last = ns.lastWhatsappDeadStockSentAt
+            ? new Date(ns.lastWhatsappDeadStockSentAt).getTime()
+            : 0;
+          if (Date.now() - last >= minGapMs) {
+            await sendDeadStockDigest({ ownerId: ns.ownerId, _id: ns.ownerId }).catch(
+              () => {},
+            );
+          }
         }
+      } catch (e) {
+        console.error("Scheduled WhatsApp dead-stock digest failed:", e.message);
       }
-    } catch (e) {
-      console.error("Scheduled WhatsApp dead-stock digest failed:", e.message);
     }
 
     // Always recover any stale forecasts from failed/interrupted post-transaction runs

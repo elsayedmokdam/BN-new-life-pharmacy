@@ -28,6 +28,7 @@ import { compare } from "../../common/security/index.js";
 import { logActivity } from "../../common/services/activity.service.js";
 import { runInTransaction } from "../../common/services/db.transaction.js";
 import { notifyOwner } from "../../common/services/notification.service.js";
+import { isWhatsappEnabled } from "../../config.js";
 import { dispatchDeliveryWhatsappNotification } from "../whatsapp/whatsapp.service.js";
 import {
   buildMeta,
@@ -669,24 +670,27 @@ export const dispatchDelivery = async (
     ip,
   });
 
-  setImmediate(async () => {
-    try {
-      const custId = updated.customerId?._id ?? updated.customerId ?? null;
-      const customerDoc = custId
-        ? await CustomerModel.findOne({ _id: custId, ownerId: user.ownerId })
-            .select("_id name phone whatsappOptOut")
-            .lean()
-        : null;
-      await dispatchDeliveryWhatsappNotification({
-        ownerId: user.ownerId,
-        sale: updated,
-        customer: customerDoc,
-        deliveryStatus: DeliveryStatusEnum.OUT_FOR_DELIVERY,
-      });
-    } catch {
-      /* non-blocking */
-    }
-  });
+  // TEMPORARILY DISABLED when WHATSAPP_ENABLED=false pending Meta Business Verification
+  if (isWhatsappEnabled()) {
+    setImmediate(async () => {
+      try {
+        const custId = updated.customerId?._id ?? updated.customerId ?? null;
+        const customerDoc = custId
+          ? await CustomerModel.findOne({ _id: custId, ownerId: user.ownerId })
+              .select("_id name phone whatsappOptOut")
+              .lean()
+          : null;
+        await dispatchDeliveryWhatsappNotification({
+          ownerId: user.ownerId,
+          sale: updated,
+          customer: customerDoc,
+          deliveryStatus: DeliveryStatusEnum.OUT_FOR_DELIVERY,
+        });
+      } catch {
+        /* non-blocking */
+      }
+    });
+  }
 
   return serializeSale(updated, [], user.role);
 };
@@ -799,24 +803,27 @@ export const updateDeliveryStatus = async (
     .populate("dispatchedBy", "fullName")
     .lean();
 
-  setImmediate(async () => {
-    try {
-      const custId = populated?.customerId?._id ?? populated?.customerId ?? null;
-      const customerDoc = custId
-        ? await CustomerModel.findOne({ _id: custId, ownerId: user.ownerId })
-            .select("_id name phone whatsappOptOut")
-            .lean()
-        : null;
-      await dispatchDeliveryWhatsappNotification({
-        ownerId: user.ownerId,
-        sale: populated,
-        customer: customerDoc,
-        deliveryStatus: normalizedNext,
-      });
-    } catch {
-      /* non-blocking */
-    }
-  });
+  // TEMPORARILY DISABLED when WHATSAPP_ENABLED=false pending Meta Business Verification
+  if (isWhatsappEnabled()) {
+    setImmediate(async () => {
+      try {
+        const custId = populated?.customerId?._id ?? populated?.customerId ?? null;
+        const customerDoc = custId
+          ? await CustomerModel.findOne({ _id: custId, ownerId: user.ownerId })
+              .select("_id name phone whatsappOptOut")
+              .lean()
+          : null;
+        await dispatchDeliveryWhatsappNotification({
+          ownerId: user.ownerId,
+          sale: populated,
+          customer: customerDoc,
+          deliveryStatus: normalizedNext,
+        });
+      } catch {
+        /* non-blocking */
+      }
+    });
+  }
 
   return serializeSale(populated, [], user.role);
 };

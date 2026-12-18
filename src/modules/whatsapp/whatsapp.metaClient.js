@@ -13,6 +13,7 @@
  * - Accepts injectable `fetchImpl` for deterministic, network-free automated testing.
  */
 import {
+  isWhatsappEnabled,
   WHATSAPP_API_VERSION,
   WHATSAPP_APP_ID,
   WHATSAPP_APP_SECRET,
@@ -21,7 +22,23 @@ import {
 const GRAPH_BASE = "https://graph.facebook.com";
 const META_FETCH_TIMEOUT_MS = 15_000;
 
+/**
+ * Hard safety gate preventing any outbound HTTP call to Meta Graph API while
+ * WhatsApp is temporarily disabled (`WHATSAPP_ENABLED=false`) pending Meta Business Verification.
+ */
+const assertMetaWhatsappEnabled = () => {
+  if (!isWhatsappEnabled()) {
+    throw new MetaWhatsAppApiError({
+      message:
+        "WhatsApp integration is temporarily disabled pending Meta Business Verification.",
+      httpStatus: 503,
+      errorCode: "WHATSAPP_TEMPORARILY_DISABLED",
+    });
+  }
+};
+
 const fetchWithTimeout = async (fetchImpl, url, options = {}) => {
+  assertMetaWhatsappEnabled();
   if (options.signal) {
     return fetchImpl(url, options);
   }
@@ -55,7 +72,9 @@ export class MetaWhatsAppApiError extends Error {
     issues = undefined,
   }) {
     const clientFacingStatus =
-      httpStatus >= 400 && httpStatus < 500 ? httpStatus : 502;
+      (httpStatus >= 400 && httpStatus < 500) || httpStatus === 503
+        ? httpStatus
+        : 502;
     super(message, {
       cause: {
         status: clientFacingStatus,

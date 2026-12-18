@@ -88,6 +88,13 @@ export const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
 export const GEMINI_MODEL = process.env.GEMINI_MODEL ?? "gemini-3.8-flash";
 
 // WhatsApp Business Cloud API (Platform-level + Meta Embedded Signup & Webhooks)
+// TEMPORARILY DISABLED pending Meta Business Verification and required business documents.
+// All WhatsApp routes, Meta API calls, webhooks, and scheduled digests are safely gated
+// behind `WHATSAPP_ENABLED` (default: false). Set `WHATSAPP_ENABLED=true` in `.env`
+// (and `NEXT_PUBLIC_WHATSAPP_ENABLED=true` in the frontend) to reactivate everything.
+export const WHATSAPP_ENABLED = bool(process.env.WHATSAPP_ENABLED, false);
+export const isWhatsappEnabled = () => bool(process.env.WHATSAPP_ENABLED, false);
+
 export const WHATSAPP_PROVIDER = process.env.WHATSAPP_PROVIDER ?? "meta";
 export const WHATSAPP_API_TOKEN = process.env.WHATSAPP_API_TOKEN;
 export const WHATSAPP_PHONE_NUMBER_ID = process.env.WHATSAPP_PHONE_NUMBER_ID;

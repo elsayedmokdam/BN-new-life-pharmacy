@@ -1,3 +1,4 @@
+import { isWhatsappEnabled } from "../../config.js";
 import {
   ActivityActionEnum,
   NotificationTypeEnum,
@@ -7,6 +8,17 @@ import {
   BadRequestException,
   ForbiddenException,
 } from "../../common/exceptions/index.js";
+
+const WHATSAPP_DISABLED_MSG =
+  "WhatsApp integration is temporarily disabled pending Meta Business Verification.";
+
+const throwWhatsappTemporarilyDisabled = () => {
+  const err = new Error(WHATSAPP_DISABLED_MSG, {
+    cause: { status: 503, code: "WHATSAPP_TEMPORARILY_DISABLED" },
+  });
+  err.code = "WHATSAPP_TEMPORARILY_DISABLED";
+  throw err;
+};
 import { logActivity } from "../../common/services/activity.service.js";
 import { notifyOwner } from "../../common/services/notification.service.js";
 import {
@@ -75,6 +87,11 @@ const consumeWhatsappQuota = async (ownerId) => {
 };
 
 export const sendDeadStockDigest = async (user) => {
+  // TEMPORARILY DISABLED pending Meta Business Verification.
+  if (!isWhatsappEnabled()) {
+    throwWhatsappTemporarilyDisabled();
+  }
+
   const platform = await getPlatformSettings();
   if (!platform.whatsappGloballyEnabled) {
     throw ForbiddenException({ message: "WhatsApp integration is disabled globally" });
@@ -136,6 +153,11 @@ export const sendDeadStockDigest = async (user) => {
 };
 
 export const sendTestWhatsApp = async (user, options = {}) => {
+  // TEMPORARILY DISABLED pending Meta Business Verification.
+  if (!isWhatsappEnabled()) {
+    throwWhatsappTemporarilyDisabled();
+  }
+
   const ns = await getNotificationSettings(user.ownerId);
   const targetPhone = options.recipientPhone || ns.whatsappPhone;
   if (!targetPhone) {
@@ -166,6 +188,8 @@ export const dispatchSalesInvoiceWhatsappNotification = async ({
   customer,
 }) => {
   try {
+    // TEMPORARILY DISABLED pending Meta Business Verification.
+    if (!isWhatsappEnabled()) return null;
     if (!ownerId || !sale || !customer?.phone) return null;
     if (customer.whatsappOptOut) return null;
 
@@ -232,6 +256,8 @@ export const dispatchDeliveryWhatsappNotification = async ({
   eventType = WhatsappEventTypeEnum.DELIVERY_STATUS_UPDATE,
 }) => {
   try {
+    // TEMPORARILY DISABLED pending Meta Business Verification.
+    if (!isWhatsappEnabled()) return null;
     if (!ownerId || !sale) return null;
     const recipientPhone = customer?.phone || sale.deliveryPhone || "";
     if (!recipientPhone) return null;
@@ -317,6 +343,8 @@ export const dispatchPlatformSubscriptionWhatsappAlert = async ({
   alertKey,
 }) => {
   try {
+    // TEMPORARILY DISABLED pending Meta Business Verification.
+    if (!isWhatsappEnabled()) return null;
     if (!ownerId) return null;
     const [platform, ns] = await Promise.all([
       getPlatformSettings(),

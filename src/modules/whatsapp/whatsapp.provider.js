@@ -12,6 +12,7 @@
  *   customer opt-out handling) and logs delivery records in `WhatsappMessageLogModel`.
  */
 import {
+  isWhatsappEnabled,
   NODE_ENV,
   WHATSAPP_API_TOKEN,
   WHATSAPP_API_VERSION,
@@ -193,6 +194,18 @@ export const sendWhatsAppMessage = async (
   },
   deps = {},
 ) => {
+  // TEMPORARILY DISABLED pending Meta Business Verification and business documents.
+  // Short-circuit cleanly before any credential lookup, quota write, or Meta API request.
+  if (!isWhatsappEnabled()) {
+    return {
+      delivered: false,
+      skipped: true,
+      disabled: true,
+      reason: "WHATSAPP_TEMPORARILY_DISABLED",
+      channel: mode,
+    };
+  }
+
   const integrationModel = deps.integrationModel ?? WhatsappIntegrationModel;
   const messageLogModel = deps.messageLogModel ?? WhatsappMessageLogModel;
   const customerModel = deps.customerModel ?? CustomerModel;

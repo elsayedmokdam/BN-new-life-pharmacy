@@ -4,6 +4,7 @@ import {
   LOGIN_LOCK_MINUTES,
   MAX_LOGIN_ATTEMPTS,
   OTP_EXPIRES_IN,
+  isWhatsappEnabled,
   OTP_MAX_ATTEMPTS,
   OTP_MAX_RESENDS,
   OTP_RESEND_COOLDOWN,
@@ -522,7 +523,7 @@ export const me = async (user) => {
         graceEndsAt: sub.graceEndsAt,
         features: {
           ocr: f.ocr ?? true,
-          whatsapp: f.whatsapp ?? true,
+          whatsapp: isWhatsappEnabled() && (f.whatsapp ?? true),
           multiBranchAnalytics: f.multiBranchAnalytics ?? true,
           inventoryForecasting: f.inventoryForecasting !== false,
           aiPrescriptionScanner: f.aiPrescriptionScanner === true,

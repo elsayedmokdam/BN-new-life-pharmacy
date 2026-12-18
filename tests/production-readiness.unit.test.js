@@ -102,26 +102,33 @@ describe("Production Readiness — Security, Finance & Resilience Regressions", 
   });
 
   it("6. Meta Graph API client maps AbortError timeouts to MetaWhatsAppApiError(META_API_TIMEOUT)", async () => {
+    const prevFlag = process.env.WHATSAPP_ENABLED;
+    process.env.WHATSAPP_ENABLED = "true";
     const abortingFetch = async () => {
       const err = new Error("Aborted");
       err.name = "AbortError";
       throw err;
     };
 
-    await assert.rejects(
-      () =>
-        exchangeEmbeddedSignupCode({
-          code: "dummy-code",
-          appId: "1234567890",
-          appSecret: "super-secret-for-test",
-          fetchImpl: abortingFetch,
-        }),
-      (err) => {
-        assert.ok(err instanceof MetaWhatsAppApiError);
-        assert.equal(err.errorCode, "META_API_TIMEOUT");
-        assert.equal(err.httpStatus, 504);
-        return true;
-      },
-    );
+    try {
+      await assert.rejects(
+        () =>
+          exchangeEmbeddedSignupCode({
+            code: "dummy-code",
+            appId: "1234567890",
+            appSecret: "super-secret-for-test",
+            fetchImpl: abortingFetch,
+          }),
+        (err) => {
+          assert.ok(err instanceof MetaWhatsAppApiError);
+          assert.equal(err.errorCode, "META_API_TIMEOUT");
+          assert.equal(err.httpStatus, 504);
+          return true;
+        },
+      );
+    } finally {
+      if (prevFlag === undefined) delete process.env.WHATSAPP_ENABLED;
+      else process.env.WHATSAPP_ENABLED = prevFlag;
+    }
   });
 });

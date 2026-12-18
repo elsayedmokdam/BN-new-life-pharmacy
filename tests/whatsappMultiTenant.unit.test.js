@@ -1,6 +1,20 @@
-import test from "node:test";
+import test, { before, after } from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
+
+// WhatsApp integration is temporarily disabled by default (WHATSAPP_ENABLED=false)
+// pending Meta Business Verification. Enable it strictly within this suite so we
+// continuously verify the preserved multi-tenant implementation remains ready for
+// instant reactivation.
+let prevWhatsappEnabled;
+before(() => {
+  prevWhatsappEnabled = process.env.WHATSAPP_ENABLED;
+  process.env.WHATSAPP_ENABLED = "true";
+});
+after(() => {
+  if (prevWhatsappEnabled === undefined) delete process.env.WHATSAPP_ENABLED;
+  else process.env.WHATSAPP_ENABLED = prevWhatsappEnabled;
+});
 import {
   ActivityActionEnum,
   RoleEnum,

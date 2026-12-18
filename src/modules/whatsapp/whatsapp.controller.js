@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { isWhatsappEnabled } from "../../config.js";
 import { RoleEnum } from "../../common/enum/index.js";
 import { generateRateLimiter, successResponse } from "../../common/utils/index.js";
 import {
@@ -42,13 +43,48 @@ const router = Router();
 const webhookLimiter = generateRateLimiter({ ttl: 1, limit: 600 });
 const onboardingLimiter = generateRateLimiter({ ttl: 15, limit: 25 });
 
+/**
+ * TEMPORARILY DISABLED pending Meta Business Verification and required business documents.
+ * Blocks WhatsApp Cloud API, Embedded Signup, template, message, and test endpoints
+ * while preserving `/whatsapp/settings` so Owners can still manage in-app notifications.
+ * Reactivate by setting `WHATSAPP_ENABLED=true`.
+ */
+const requireWhatsappEnabled = (_req, res, next) => {
+  if (!isWhatsappEnabled()) {
+    return res.status(503).json({
+      status: 503,
+      code: "WHATSAPP_TEMPORARILY_DISABLED",
+      message:
+        "WhatsApp integration is temporarily disabled pending Meta Business Verification.",
+    });
+  }
+  return next();
+};
+
 // ── Public Meta WhatsApp Webhook Endpoints (Signature / Token Verified) ────
 router.get("/webhook", webhookLimiter, (req, res) => {
+  if (!isWhatsappEnabled()) {
+    return res.status(503).json({
+      status: 503,
+      code: "WHATSAPP_TEMPORARILY_DISABLED",
+      message:
+        "WhatsApp webhook endpoint is temporarily disabled pending Meta Business Verification.",
+    });
+  }
   const challenge = verifyWebhookChallenge(req.query);
   return res.status(200).type("text/plain").send(challenge);
 });
 
 router.post("/webhook", webhookLimiter, (req, res) => {
+  if (!isWhatsappEnabled()) {
+    // Acknowledge cleanly with 200 without processing or triggering Meta retry storms
+    return res.status(200).json({
+      received: false,
+      disabled: true,
+      code: "WHATSAPP_TEMPORARILY_DISABLED",
+    });
+  }
+
   assertValidWebhookSignature({
     rawBody: req.rawBody ?? Buffer.from(JSON.stringify(req.body ?? {})),
     signatureHeader: req.headers["x-hub-signature-256"],
@@ -69,6 +105,7 @@ router.use(authentication());
 // ── Super Admin Read-Only Platform Overview (NO token exposure, NO tenant sending)
 router.get(
   "/admin/overview",
+  requireWhatsappEnabled,
   authorization(RoleEnum.SUPER_ADMIN),
   validation(adminWhatsappOverviewSchema),
   async (req, res) =>
@@ -80,6 +117,32 @@ router.get(
 
 // ── Pharmacy Owner Multi-Tenant WhatsApp Management ────────────────────────
 router.use(authorization(RoleEnum.OWNER));
+
+// Preserved active so Owners can continue managing In-App Notification preferences
+router.get("/settings", async (req, res) =>
+  successResponse({
+    res,
+    data: await getNotificationSettings(req.user.ownerId),
+  }),
+);
+
+router.patch(
+  "/settings",
+  validation(updateNotificationSettingsSchema),
+  async (req, res) =>
+    successResponse({
+      res,
+      message: "Notification & WhatsApp settings updated",
+      data: await updateNotificationSettings(
+        req.validated.body,
+        req.user,
+        req.ip,
+      ),
+    }),
+);
+
+// All WhatsApp Cloud API & Embedded Signup endpoints below are gated by WHATSAPP_ENABLED
+router.use(requireWhatsappEnabled);
 
 router.get("/connection", async (req, res) =>
   successResponse({
@@ -156,29 +219,6 @@ router.get(
     successResponse({
       res,
       data: await listTenantWhatsappMessages(req.user.ownerId, req.validated.query),
-    }),
-);
-
-// ── Existing Owner Settings & Dispatch Routes (Preserved + Tenant-Aware) ───
-router.get("/settings", async (req, res) =>
-  successResponse({
-    res,
-    data: await getNotificationSettings(req.user.ownerId),
-  }),
-);
-
-router.patch(
-  "/settings",
-  validation(updateNotificationSettingsSchema),
-  async (req, res) =>
-    successResponse({
-      res,
-      message: "Notification & WhatsApp settings updated",
-      data: await updateNotificationSettings(
-        req.validated.body,
-        req.user,
-        req.ip,
-      ),
     }),
 );
 
