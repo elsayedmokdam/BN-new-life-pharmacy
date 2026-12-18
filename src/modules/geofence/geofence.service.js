@@ -245,111 +245,55 @@ export const validateReportedLocation = (
 };
 
 /**
- * Uncertainty-aware branch accuracy & distance evaluator:
- * Considers actual distance D, reported accuracy uncertainty A, and configured branch radius R:
- * 1. If D - A > R: even the closest edge of the uncertainty circle is outside -> OUT_OF_RANGE.
- * 2. If A > hardMaxAccuracyMeters (1000m default): coarse ISP/IP fix -> LOW_ACCURACY.
- * 3. If D + A <= R: entire uncertainty circle is safely enclosed inside the branch -> ALLOWED.
- * 4. If D <= R (boundary overlap: D + A > R): allow only when A <= min(maxAccuracy, max(25, round(R * 0.5))).
- * 5. If D > R:
- *    - A > maxAccuracyMeters -> LOW_ACCURACY (uncertainty overlaps branch; too coarse to verify).
- *    - A <= maxAccuracyMeters -> OUT_OF_RANGE (accurately outside branch).
+ * Reported-coordinates branch radius & hard-accuracy evaluator:
+ * 1. If A > hardMaxAccuracyMeters (default 5000m): reading is completely unusable -> LOW_ACCURACY.
+ * 2. If D <= R: reported coordinates are inside (or on) the configured branch radius -> ALLOWED,
+ *    even when accuracy exceeds 200m.
+ * 3. If D > R: reported coordinates are outside the configured branch radius -> OUT_OF_RANGE.
  */
 export const evaluateBranchAccuracyAndDistance = ({
   distanceMeters,
   accuracyMeters,
   allowedRadius,
-  maxAccuracyMeters = GEOFENCE_MAX_ACCURACY_METERS,
   hardMaxAccuracyMeters = GEOFENCE_HARD_MAX_ACCURACY_METERS,
 }) => {
   const D = distanceMeters;
   const A = accuracyMeters;
   const R = allowedRadius;
-  const boundaryCap = Math.min(
-    maxAccuracyMeters,
-    Math.max(25, Math.round(R * 0.5)),
-  );
   const measuredAccuracyMeters = Math.round(A);
 
-  // 1. Provably outside even accounting for full uncertainty radius
-  if (D - A > R) {
-    return {
-      allowed: false,
-      code: GEOFENCE_ERROR_CODES.OUT_OF_RANGE,
-      measuredAccuracyMeters,
-      requiredMaxAccuracyMeters: maxAccuracyMeters,
-      allowedRadiusMeters: R,
-      message:
-        "You are outside the permitted location of your pharmacy branch. Please move closer to your assigned branch and try again.",
-    };
-  }
-
-  // 2. Hard upper ceiling against coarse ISP/IP triangulation regardless of branch radius
+  // 1. Hard upper ceiling for completely unusable readings (e.g., > 5 km ISP/city-level IP fixes)
   if (hardMaxAccuracyMeters > 0 && A > hardMaxAccuracyMeters) {
     return {
       allowed: false,
       code: GEOFENCE_ERROR_CODES.LOW_ACCURACY,
       measuredAccuracyMeters,
-      requiredMaxAccuracyMeters: Math.min(maxAccuracyMeters, R),
+      requiredMaxAccuracyMeters: hardMaxAccuracyMeters,
       allowedRadiusMeters: R,
-      message: `Location accuracy (±${measuredAccuracyMeters}m) is too uncertain to verify your branch presence.`,
+      message: `Location reading is unusable (±${measuredAccuracyMeters}m). Please enable location services and retry.`,
     };
   }
 
-  // 3. Entire uncertainty circle is mathematically enclosed within the branch boundary
-  if (D + A <= R) {
+  // 2. Reported coordinates inside (or on) the Owner-configured branch radius -> ALLOW
+  if (D <= R) {
     return {
       allowed: true,
       code: "GEOFENCE_VERIFIED",
       measuredAccuracyMeters,
-      requiredMaxAccuracyMeters: maxAccuracyMeters,
+      requiredMaxAccuracyMeters: hardMaxAccuracyMeters,
       allowedRadiusMeters: R,
       message: null,
     };
   }
 
-  // 4. Reported center is inside R, but uncertainty circle overlaps the boundary
-  if (D <= R) {
-    if (A <= boundaryCap) {
-      return {
-        allowed: true,
-        code: "GEOFENCE_VERIFIED",
-        measuredAccuracyMeters,
-        requiredMaxAccuracyMeters: boundaryCap,
-        allowedRadiusMeters: R,
-        message: null,
-      };
-    }
-    return {
-      allowed: false,
-      code: GEOFENCE_ERROR_CODES.LOW_ACCURACY,
-      measuredAccuracyMeters,
-      requiredMaxAccuracyMeters: boundaryCap,
-      allowedRadiusMeters: R,
-      message: `Location accuracy (±${measuredAccuracyMeters}m) is too uncertain near the branch boundary (required ≤ ±${boundaryCap}m for a ${Math.round(R)}m branch radius).`,
-    };
-  }
-
-  // 5. Reported center is outside R, while D - A <= R (uncertainty overlaps branch)
-  if (A > maxAccuracyMeters) {
-    return {
-      allowed: false,
-      code: GEOFENCE_ERROR_CODES.LOW_ACCURACY,
-      measuredAccuracyMeters,
-      requiredMaxAccuracyMeters: maxAccuracyMeters,
-      allowedRadiusMeters: R,
-      message: `Location accuracy (±${measuredAccuracyMeters}m) is too uncertain to verify branch presence (required ≤ ±${maxAccuracyMeters}m).`,
-    };
-  }
-
+  // 3. Reported coordinates outside the configured branch radius -> DENY as out of range
   return {
     allowed: false,
     code: GEOFENCE_ERROR_CODES.OUT_OF_RANGE,
     measuredAccuracyMeters,
-    requiredMaxAccuracyMeters: maxAccuracyMeters,
+    requiredMaxAccuracyMeters: hardMaxAccuracyMeters,
     allowedRadiusMeters: R,
-    message:
-      "You are outside the permitted location of your pharmacy branch. Please move closer to your assigned branch and try again.",
+    message: "You are outside your assigned branch location.",
   };
 };
 
@@ -571,7 +515,6 @@ export const evaluateBranchGeofence = ({
       distanceMeters: distance,
       accuracyMeters: accuracy,
       allowedRadius: radius,
-      maxAccuracyMeters,
       hardMaxAccuracyMeters,
     });
 
@@ -610,7 +553,7 @@ export const evaluateBranchGeofence = ({
     code: bestDecision?.code ?? GEOFENCE_ERROR_CODES.OUT_OF_RANGE,
     message:
       bestDecision?.message ??
-      "You are outside the permitted location of your pharmacy branch. Please move closer to your assigned branch and try again.",
+      "You are outside your assigned branch location.",
     matchedBranchId: null,
     checkedBranchId: nearest?.branchId ?? String(configuredEnabled[0]._id),
     distanceMeters:
@@ -621,7 +564,7 @@ export const evaluateBranchGeofence = ({
     measuredAccuracyMeters:
       bestDecision?.measuredAccuracyMeters ?? Math.round(accuracy),
     requiredMaxAccuracyMeters:
-      bestDecision?.requiredMaxAccuracyMeters ?? maxAccuracyMeters,
+      bestDecision?.requiredMaxAccuracyMeters ?? hardMaxAccuracyMeters,
     allowedRadiusMeters: nearest?.allowedRadius ?? null,
   };
 };

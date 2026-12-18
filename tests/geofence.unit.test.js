@@ -229,18 +229,18 @@ test("Missing, invalid, stale, and low-accuracy locations are rejected for Staff
   assert.equal(futureSkew.valid, false);
   assert.equal(futureSkew.code, GEOFENCE_ERROR_CODES.LOCATION_STALE);
 
-  // Low accuracy (500m > max 200m)
+  // Completely unusable accuracy (10,000m > hard ceiling 5,000m)
   const lowAcc = evaluateBranchGeofence({
     user: makeStaffUser(),
     branches: [branch],
     reportedLocation: {
       latitude: BRANCH_A_LAT,
       longitude: BRANCH_A_LNG,
-      accuracy: 500,
+      accuracy: 10_000,
       timestamp: now,
     },
     nowMs: now,
-    maxAccuracyMeters: 200,
+    hardMaxAccuracyMeters: 5000,
   });
   assert.equal(lowAcc.allowed, false);
   assert.equal(lowAcc.code, GEOFENCE_ERROR_CODES.LOW_ACCURACY);
@@ -637,74 +637,75 @@ test("verifyUserGeofenceAccess throws 403 on login context when Staff is outside
   }
 });
 
-test("Uncertainty-aware accuracy validation handles enclosed indoor fixes, rejects uncertain boundary overlap, and rejects coarse ISP/IP fixes", () => {
+test("Reported-coordinates radius policy allows coordinates inside radius even when accuracy > 200m, denies outside as OUT_OF_RANGE, and rejects unusable readings", () => {
   const now = Date.now();
+  const branch500 = makeBranch({ allowedRadius: 500 });
 
-  // 1. Enclosed indoor fix (D=30m, A=250m, R=400m -> D+A=280 <= 400): safely ALLOWED even though A > 200m
-  const enclosedIndoor = evaluateBranchGeofence({
+  // 1. D=100m, A=500m, R=500m -> ALLOW
+  const d100a500 = evaluateBranchGeofence({
     user: makeStaffUser(),
-    branches: [makeBranch({ allowedRadius: 400 })],
+    branches: [branch500],
     reportedLocation: {
-      latitude: offsetLatMeters(BRANCH_A_LAT, 30),
-      longitude: BRANCH_A_LNG,
-      accuracy: 250,
-      timestamp: now,
-    },
-    nowMs: now,
-  });
-  assert.equal(enclosedIndoor.allowed, true);
-  assert.equal(enclosedIndoor.code, "GEOFENCE_VERIFIED");
-  assert.equal(enclosedIndoor.measuredAccuracyMeters, 250);
-
-  // 2. Low accuracy inside tight branch (D=10m, A=500m, R=100m): uncertainty overlaps far outside -> DENIED LOW_ACCURACY
-  const coarseInsideTight = evaluateBranchGeofence({
-    user: makeStaffUser(),
-    branches: [makeBranch({ allowedRadius: 100 })],
-    reportedLocation: {
-      latitude: offsetLatMeters(BRANCH_A_LAT, 10),
+      latitude: offsetLatMeters(BRANCH_A_LAT, 100),
       longitude: BRANCH_A_LNG,
       accuracy: 500,
       timestamp: now,
     },
     nowMs: now,
   });
-  assert.equal(coarseInsideTight.allowed, false);
-  assert.equal(coarseInsideTight.code, GEOFENCE_ERROR_CODES.LOW_ACCURACY);
-  assert.equal(coarseInsideTight.measuredAccuracyMeters, 500);
-  assert.equal(coarseInsideTight.requiredMaxAccuracyMeters, 50);
+  assert.equal(d100a500.allowed, true);
+  assert.equal(d100a500.code, "GEOFENCE_VERIFIED");
+  assert.equal(d100a500.measuredAccuracyMeters, 500);
 
-  // 3. Low accuracy near boundary (D=85m, A=120m, R=100m -> D+A=205 > 100 & A > boundaryCap 50m): DENIED LOW_ACCURACY
-  const uncertainBoundary = evaluateBranchAccuracyAndDistance({
-    distanceMeters: 85,
-    accuracyMeters: 120,
-    allowedRadius: 100,
+  // 2. D=400m, A=500m, R=500m -> ALLOW
+  const d400a500 = evaluateBranchGeofence({
+    user: makeStaffUser(),
+    branches: [branch500],
+    reportedLocation: {
+      latitude: offsetLatMeters(BRANCH_A_LAT, 400),
+      longitude: BRANCH_A_LNG,
+      accuracy: 500,
+      timestamp: now,
+    },
+    nowMs: now,
   });
-  assert.equal(uncertainBoundary.allowed, false);
-  assert.equal(uncertainBoundary.code, GEOFENCE_ERROR_CODES.LOW_ACCURACY);
+  assert.equal(d400a500.allowed, true);
+  assert.equal(d400a500.code, "GEOFENCE_VERIFIED");
 
-  // 4. Accurate GPS near boundary (D=85m, A=20m, R=100m -> A <= boundaryCap 50m): ALLOWED
-  const accurateBoundary = evaluateBranchAccuracyAndDistance({
-    distanceMeters: 85,
-    accuracyMeters: 20,
-    allowedRadius: 100,
-  });
-  assert.equal(accurateBoundary.allowed, true);
-
-  // 5. Coarse ISP/IP fix exceeding 1000m hard ceiling (A=1500m, even on R=3000m): DENIED LOW_ACCURACY
-  const ispFix = evaluateBranchAccuracyAndDistance({
-    distanceMeters: 50,
-    accuracyMeters: 1500,
-    allowedRadius: 3000,
-  });
-  assert.equal(ispFix.allowed, false);
-  assert.equal(ispFix.code, GEOFENCE_ERROR_CODES.LOW_ACCURACY);
-
-  // 6. Provably outside even with large uncertainty (D=800m, A=500m, R=100m -> D-A=300 > 100): DENIED OUT_OF_RANGE
-  const provablyOutside = evaluateBranchAccuracyAndDistance({
-    distanceMeters: 800,
+  // 3. D=501m, A=500m, R=500m -> DENY as GEOFENCE_OUT_OF_RANGE
+  const d501a500 = evaluateBranchAccuracyAndDistance({
+    distanceMeters: 501,
     accuracyMeters: 500,
-    allowedRadius: 100,
+    allowedRadius: 500,
   });
-  assert.equal(provablyOutside.allowed, false);
-  assert.equal(provablyOutside.code, GEOFENCE_ERROR_CODES.OUT_OF_RANGE);
+  assert.equal(d501a500.allowed, false);
+  assert.equal(d501a500.code, GEOFENCE_ERROR_CODES.OUT_OF_RANGE);
+  assert.equal(
+    d501a500.message,
+    "You are outside your assigned branch location.",
+  );
+
+  // 4. D=700m, A=50m, R=500m -> DENY as GEOFENCE_OUT_OF_RANGE
+  const d700a50 = evaluateBranchGeofence({
+    user: makeStaffUser(),
+    branches: [branch500],
+    reportedLocation: {
+      latitude: offsetLatMeters(BRANCH_A_LAT, 700),
+      longitude: BRANCH_A_LNG,
+      accuracy: 50,
+      timestamp: now,
+    },
+    nowMs: now,
+  });
+  assert.equal(d700a50.allowed, false);
+  assert.equal(d700a50.code, GEOFENCE_ERROR_CODES.OUT_OF_RANGE);
+
+  // 5. Completely unusable city-level accuracy (A=10,000m > 5,000m hard ceiling) -> DENY LOW_ACCURACY
+  const unusable = evaluateBranchAccuracyAndDistance({
+    distanceMeters: 50,
+    accuracyMeters: 10_000,
+    allowedRadius: 500,
+  });
+  assert.equal(unusable.allowed, false);
+  assert.equal(unusable.code, GEOFENCE_ERROR_CODES.LOW_ACCURACY);
 });

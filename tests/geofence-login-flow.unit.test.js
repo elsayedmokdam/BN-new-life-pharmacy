@@ -406,7 +406,7 @@ test("End-to-End HTTP Auth & Geofencing Login Flow (All 9 Scenarios with Real Mo
     assert.equal(staffStaleRes.status, 403);
     assert.equal(staffStaleRes.body.code, GEOFENCE_ERROR_CODES.LOCATION_STALE);
 
-    const staffLowAccRes = await request(app)
+    const staffUnusableAccRes = await request(app)
       .post("/auth/login")
       .send({
         email: h.staff.email,
@@ -414,14 +414,31 @@ test("End-to-End HTTP Auth & Geofencing Login Flow (All 9 Scenarios with Real Mo
         location: {
           latitude: BRANCH_LAT,
           longitude: BRANCH_LNG,
-          accuracy: 450, // > 200m max accuracy
+          accuracy: 10_000, // > 5000m hard ceiling (completely unusable)
           timestamp: Date.now(),
         },
       });
 
-    assert.equal(staffLowAccRes.status, 403);
-    assert.equal(staffLowAccRes.body.code, GEOFENCE_ERROR_CODES.LOW_ACCURACY);
+    assert.equal(staffUnusableAccRes.status, 403);
+    assert.equal(staffUnusableAccRes.body.code, GEOFENCE_ERROR_CODES.LOW_ACCURACY);
     assert.equal(h.sessions.length, sessionsBeforeMissing);
+
+    // Coordinates inside branch radius with accuracy > 200m (e.g. ±500m desktop reading) -> ALLOWED
+    const staffDesktopAccInsideRes = await request(app)
+      .post("/auth/login")
+      .send({
+        email: h.staff.email,
+        password: PASSWORD,
+        location: {
+          latitude: BRANCH_LAT,
+          longitude: BRANCH_LNG,
+          accuracy: 500,
+          timestamp: Date.now(),
+        },
+      });
+
+    assert.equal(staffDesktopAccInsideRes.status, 200);
+    assert.ok(staffDesktopAccInsideRes.body.data.access_token);
 
     // -----------------------------------------------------------------------
     // Scenario 3: Staff login with valid location inside assigned branch radius

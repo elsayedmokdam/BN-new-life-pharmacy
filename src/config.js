@@ -128,9 +128,12 @@ export const GEOFENCE_MAX_ACCURACY_METERS = int(
   process.env.GEOFENCE_MAX_ACCURACY_METERS,
   200,
 );
+// Hard ceiling for completely unusable city/ISP-level readings (default 5 km).
+// Coordinates inside the configured branch radius are allowed even when accuracy > 200m,
+// as long as accuracy does not exceed this hard ceiling.
 export const GEOFENCE_HARD_MAX_ACCURACY_METERS = int(
   process.env.GEOFENCE_HARD_MAX_ACCURACY_METERS,
-  1000,
+  5000,
 );
 export const GEOFENCE_FUTURE_SKEW_SECONDS = int(
   process.env.GEOFENCE_FUTURE_SKEW_SECONDS,
