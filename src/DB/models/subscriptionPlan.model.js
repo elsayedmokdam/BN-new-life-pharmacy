@@ -10,6 +10,7 @@ const featuresSchema = new mongoose.Schema(
     inventoryForecasting: { type: Boolean, default: true },
     aiPrescriptionScanner: { type: Boolean, default: false },
     medicineProfitabilityAnalytics: { type: Boolean, default: false },
+    aiPharmacyAssistant: { type: Boolean, default: false },
   },
   { _id: false },
 );

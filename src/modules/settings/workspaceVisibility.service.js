@@ -37,6 +37,11 @@ export const WORKSPACE_NAV_CATALOG = [
   { key: "dailyClosing", category: "operations", requiredFeature: null },
   { key: "expenses", category: "operations", requiredFeature: null },
   { key: "reports", category: "analytics", requiredFeature: null },
+  {
+    key: "aiAssistant",
+    category: "analytics",
+    requiredFeature: "aiPharmacyAssistant",
+  },
   { key: "branches", category: "management", requiredFeature: null },
   { key: "staff", category: "management", requiredFeature: null },
   { key: "whatsappIntegration", category: "management", requiredFeature: null },

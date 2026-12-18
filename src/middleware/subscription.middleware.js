@@ -12,6 +12,7 @@ import { SubscriptionModel } from "../DB/models/index.js";
 export const OPT_IN_PAID_FEATURES = new Set([
   "aiPrescriptionScanner",
   "medicineProfitabilityAnalytics",
+  "aiPharmacyAssistant",
 ]);
 
 /**

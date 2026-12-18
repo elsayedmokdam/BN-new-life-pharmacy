@@ -854,6 +854,8 @@ export const ActivityActionEnum = {
   MARKETPLACE_LISTING_UPDATED: "marketplace_listing_updated",
   MARKETPLACE_LISTING_STATUS_CHANGED: "marketplace_listing_status_changed",
   MARKETPLACE_LISTING_DELETED: "marketplace_listing_deleted",
+  AI_ASSISTANT_QUERY: "ai_assistant_query",
+  AI_CONVERSATION_DELETED: "ai_conversation_deleted",
   SETTINGS_UPDATED: "settings_updated",
 };
 

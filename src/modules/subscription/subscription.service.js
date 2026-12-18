@@ -54,6 +54,7 @@ const buildSnapshot = (plan) => ({
     medicineProfitabilityAnalytics: Boolean(
       plan.features?.medicineProfitabilityAnalytics,
     ),
+    aiPharmacyAssistant: Boolean(plan.features?.aiPharmacyAssistant),
   },
 });
 
@@ -137,6 +138,7 @@ export const syncPlanFeaturesToSubscribers = async (
     medicineProfitabilityAnalytics: Boolean(
       plan.features?.medicineProfitabilityAnalytics,
     ),
+    aiPharmacyAssistant: Boolean(plan.features?.aiPharmacyAssistant),
   };
   const monthlyPrescriptionAiQuota = plan.monthlyPrescriptionAiQuota ?? 150;
 

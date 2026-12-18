@@ -7,6 +7,7 @@ export * from "./announcement/index.js";
 export * from "./feedback/index.js";
 export * from "./platformService/index.js";
 export * from "./marketplace/index.js";
+export * from "./aiAssistant/index.js";
 export * from "./branch/index.js";
 export * from "./staff/index.js";
 export * from "./medicine/index.js";

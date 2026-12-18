@@ -10,6 +10,7 @@ import { globalErrorHandler } from "./middleware/index.js";
 import { requestIdMiddleware } from "./middleware/requestId.middleware.js";
 import {
   activityLogController,
+  aiAssistantController,
   announcementController,
   authenticationController,
   barcodeController,
@@ -142,6 +143,7 @@ export const createApp = () => {
   app.use("/feedback", feedbackController);
   app.use("/platform-services", platformServiceController);
   app.use("/marketplace", marketplaceController);
+  app.use("/ai-assistant", aiAssistantController);
   app.use("/branches", branchController);
   app.use("/staff", staffController);
   app.use("/medicines", medicineController);

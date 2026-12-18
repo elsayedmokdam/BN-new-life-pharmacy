@@ -13,6 +13,7 @@ const featuresObj = z
     inventoryForecasting: z.boolean().optional(),
     aiPrescriptionScanner: z.boolean().optional(),
     medicineProfitabilityAnalytics: z.boolean().optional(),
+    aiPharmacyAssistant: z.boolean().optional(),
   })
   .optional();
 

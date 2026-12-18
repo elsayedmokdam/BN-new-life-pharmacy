@@ -82,10 +82,54 @@ export const RATE_LIMIT_ENABLED = bool(
   NODE_ENV !== "test",
 );
 
-// AI OCR Provider
+// AI OCR & Pharmacy Assistant Providers
 export const OCR_PROVIDER = process.env.OCR_PROVIDER ?? "gemini";
 export const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
 export const GEMINI_MODEL = process.env.GEMINI_MODEL ?? "gemini-3.8-flash";
+export const AI_ASSISTANT_PROVIDER =
+  process.env.AI_ASSISTANT_PROVIDER ?? "gemini";
+// Dedicated interactive chat model (decoupled from slow OCR GEMINI_MODEL such as gemini-4-hydrogen)
+export const AI_ASSISTANT_MODEL =
+  process.env.AI_ASSISTANT_MODEL || "gemini-3.5-flash-lite";
+export const AI_ASSISTANT_FALLBACK_MODEL =
+  process.env.AI_ASSISTANT_FALLBACK_MODEL ||
+  (AI_ASSISTANT_MODEL === "gemini-3.1-flash-lite"
+    ? "gemini-3.5-flash-lite"
+    : "gemini-3.1-flash-lite");
+// Overall request budget across all AI rounds + tool calls (default 30s)
+export const AI_ASSISTANT_TOTAL_TIMEOUT_MS = int(
+  process.env.AI_ASSISTANT_TOTAL_TIMEOUT_MS ?? process.env.AI_ASSISTANT_TIMEOUT_MS,
+  30000,
+);
+// Per-provider-call cap (clamped to remaining total budget; default 15s)
+export const AI_ASSISTANT_CALL_TIMEOUT_MS = int(
+  process.env.AI_ASSISTANT_CALL_TIMEOUT_MS,
+  15000,
+);
+// Backward-compatible alias
+export const AI_ASSISTANT_TIMEOUT_MS = AI_ASSISTANT_CALL_TIMEOUT_MS;
+// Max MongoDB execution time for AI assistant tool queries (default 8s)
+export const AI_ASSISTANT_DB_TIMEOUT_MS = int(
+  process.env.AI_ASSISTANT_DB_TIMEOUT_MS,
+  8000,
+);
+// Thinking level for Gemini 3.x models ("MINIMAL" keeps tool-calling fast; set "OFF" to omit thinkingConfig)
+export const AI_ASSISTANT_THINKING_LEVEL =
+  process.env.AI_ASSISTANT_THINKING_LEVEL ?? "MINIMAL";
+// Optional legacy numeric thinkingBudget (only applied if explicitly configured in env)
+export const AI_ASSISTANT_THINKING_BUDGET =
+  process.env.AI_ASSISTANT_THINKING_BUDGET !== undefined &&
+  process.env.AI_ASSISTANT_THINKING_BUDGET !== ""
+    ? int(process.env.AI_ASSISTANT_THINKING_BUDGET, null)
+    : null;
+export const AI_ASSISTANT_MAX_HISTORY_MESSAGES = int(
+  process.env.AI_ASSISTANT_MAX_HISTORY_MESSAGES,
+  10,
+);
+export const AI_ASSISTANT_MAX_TOOL_ROUNDS = int(
+  process.env.AI_ASSISTANT_MAX_TOOL_ROUNDS,
+  3,
+);
 
 // WhatsApp Business Cloud API (Platform-level + Meta Embedded Signup & Webhooks)
 // TEMPORARILY DISABLED pending Meta Business Verification and required business documents.

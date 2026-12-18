@@ -15,6 +15,7 @@ export { PlatformFeedbackModel } from "./platformFeedback.model.js";
 export { PlatformServiceModel } from "./platformService.model.js";
 export { ServiceRequestModel } from "./serviceRequest.model.js";
 export { MarketplaceListingModel } from "./marketplaceListing.model.js";
+export { AiConversationModel } from "./aiConversation.model.js";
 export { MedicineModel } from "./medicine.model.js";
 export { MedicineBarcodeModel } from "./medicineBarcode.model.js";
 export { MedicineCatalogModel } from "./medicineCatalog.model.js";

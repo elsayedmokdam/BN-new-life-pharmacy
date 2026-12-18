@@ -529,6 +529,7 @@ export const me = async (user) => {
           aiPrescriptionScanner: f.aiPrescriptionScanner === true,
           medicineProfitabilityAnalytics:
             f.medicineProfitabilityAnalytics === true,
+          aiPharmacyAssistant: f.aiPharmacyAssistant === true,
         },
         monthlyPrescriptionAiQuota:
           sub.planSnapshot?.monthlyPrescriptionAiQuota ?? 150,

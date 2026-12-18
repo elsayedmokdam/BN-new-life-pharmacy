@@ -19,5 +19,6 @@ export const ForbiddenException = make(403, "Forbidden");
 export const NotFoundException = make(404, "Not Found");
 export const ConflictException = make(409, "Conflict");
 export const TooManyRequestsException = make(429, "Too Many Requests");
+export const ServiceUnavailableException = make(503, "Service Unavailable");
 // Backwards-compatible alias
 export const TooManyRequsetException = TooManyRequestsException;

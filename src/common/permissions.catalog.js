@@ -99,6 +99,7 @@ export const PERMISSION_CATEGORIES = [
       { key: "canManageSettings", default: false },
       { key: "canManageDeliveryPersonnel", default: false },
       { key: "canManageShiftSchedules", default: false },
+      { key: "canUseAiAssistant", default: true },
     ],
   },
 ];
