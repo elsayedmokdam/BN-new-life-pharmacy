@@ -486,6 +486,52 @@ export const FileCategoryEnum = {
   SUPPORT_ATTACHMENT: "support_attachment",
   PLATFORM_SERVICE_IMAGE: "platform_service_image",
   SERVICE_REQUEST_ATTACHMENT: "service_request_attachment",
+  MARKETPLACE_LISTING_IMAGE: "marketplace_listing_image",
+};
+
+// Pharmacy Owners B2B Marketplace
+export const MarketplaceCategoryEnum = {
+  MEDICINES: "medicines",
+  PHARMACY_SUPPLIES: "pharmacy_supplies",
+  MEDICAL_EQUIPMENT: "medical_equipment",
+  PHARMACY_FURNITURE: "pharmacy_furniture",
+  OFFERS_TO_BUY: "offers_to_buy",
+  PHARMACY_SERVICES: "pharmacy_services",
+  OTHER: "other",
+};
+
+export const MarketplacePriceTypeEnum = {
+  FIXED: "fixed",
+  NEGOTIABLE: "negotiable",
+  CONTACT_FOR_PRICE: "contact_for_price",
+};
+
+export const MarketplacePriceBasisEnum = {
+  PER_UNIT: "per_unit",
+  TOTAL: "total",
+};
+
+export const MarketplaceConditionEnum = {
+  NEW: "new",
+  SEALED: "sealed",
+  LIKE_NEW: "like_new",
+  USED_GOOD: "used_good",
+  NEAR_EXPIRY: "near_expiry",
+  NOT_APPLICABLE: "not_applicable",
+};
+
+export const MarketplaceListingStatusEnum = {
+  DRAFT: "draft",
+  PUBLISHED: "published",
+  SOLD: "sold",
+  UNAVAILABLE: "unavailable",
+  EXPIRED: "expired",
+};
+
+export const MarketplaceContactMethodEnum = {
+  PHONE: "phone",
+  WHATSAPP: "whatsapp",
+  OTHER: "other",
 };
 
 // Platform Services Marketplace
@@ -804,6 +850,10 @@ export const ActivityActionEnum = {
   GEOFENCE_PERMISSION_DENIED: "geofence_permission_denied",
   GEOFENCE_CONFIG_UPDATED: "geofence_config_updated",
   GEOFENCE_CONFIG_UNAUTHORIZED: "geofence_config_unauthorized",
+  MARKETPLACE_LISTING_CREATED: "marketplace_listing_created",
+  MARKETPLACE_LISTING_UPDATED: "marketplace_listing_updated",
+  MARKETPLACE_LISTING_STATUS_CHANGED: "marketplace_listing_status_changed",
+  MARKETPLACE_LISTING_DELETED: "marketplace_listing_deleted",
   SETTINGS_UPDATED: "settings_updated",
 };
 

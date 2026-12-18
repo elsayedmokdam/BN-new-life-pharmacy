@@ -23,6 +23,7 @@ import {
   feedbackController,
   fileController,
   inventoryController,
+  marketplaceController,
   medicineController,
   notificationController,
   ocrController,
@@ -140,6 +141,7 @@ export const createApp = () => {
   app.use("/announcements", announcementController);
   app.use("/feedback", feedbackController);
   app.use("/platform-services", platformServiceController);
+  app.use("/marketplace", marketplaceController);
   app.use("/branches", branchController);
   app.use("/staff", staffController);
   app.use("/medicines", medicineController);

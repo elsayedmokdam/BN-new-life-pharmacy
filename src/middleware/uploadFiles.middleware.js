@@ -145,10 +145,30 @@ export const savePrivateFile = async ({
   uploadedBy,
   session,
 }) => {
-  const safeSubDir = subDir.replace(/[^a-zA-Z0-9_-]/g, "");
+  if (
+    !file ||
+    !Buffer.isBuffer(file.buffer) ||
+    typeof file.ext !== "string" ||
+    !file.ext.trim()
+  ) {
+    throw BadRequestException({
+      message: "Invalid uploaded file payload",
+    });
+  }
+  const safeSubDir =
+    typeof subDir === "string" ? subDir.replace(/[^a-zA-Z0-9_-]/g, "") : "";
+  if (!safeSubDir) {
+    throw BadRequestException({
+      message: "Valid storage subdirectory is required",
+    });
+  }
   const dir = resolve(UPLOAD_DIR, safeSubDir);
   await mkdir(dir, { recursive: true });
-  const storedName = `${randomUUID()}.${file.ext}`;
+  const safeExt = file.ext.replace(/[^a-zA-Z0-9]/g, "").toLowerCase();
+  if (!safeExt) {
+    throw BadRequestException({ message: "Invalid file extension" });
+  }
+  const storedName = `${randomUUID()}.${safeExt}`;
   const fullPath = join(dir, storedName);
   await writeFile(fullPath, file.buffer, { mode: 0o640 });
 

@@ -43,6 +43,7 @@ export const WORKSPACE_NAV_CATALOG = [
   { key: "auditLogs", category: "management", requiredFeature: null },
   { key: "platformServices", category: "services", requiredFeature: null },
   { key: "myServiceRequests", category: "services", requiredFeature: null },
+  { key: "ownersMarketplace", category: "services", requiredFeature: null },
   { key: "helpSupport", category: "support", requiredFeature: null },
 ];
 

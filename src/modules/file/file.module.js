@@ -13,6 +13,7 @@ import {
 import { logActivity } from "../../common/services/activity.service.js";
 import {
   FileModel,
+  MarketplaceListingModel,
   PlatformServiceModel,
   PrescriptionScanModel,
   ServiceRequestModel,
@@ -81,6 +82,21 @@ router.get("/:id", validation(idSchema), async (req, res) => {
       });
       if (!linkedPublished) {
         throw NotFoundException({ message: "Service image not found" });
+      }
+    } else if (file.category === FileCategoryEnum.MARKETPLACE_LISTING_IMAGE) {
+      // Cross-owner B2B Marketplace media: strictly Pharmacy Owners only;
+      // drafts remain private to their own publisher.
+      if (req.user.role !== RoleEnum.OWNER) {
+        throw ForbiddenException({
+          message: "Marketplace media is only available to pharmacy owners",
+        });
+      }
+      const linkedVisible = await MarketplaceListingModel.exists({
+        imageFileIds: file._id,
+        $or: [{ ownerId: req.user._id }, { status: { $ne: "draft" } }],
+      });
+      if (!linkedVisible) {
+        throw NotFoundException({ message: "Marketplace image not found" });
       }
     } else {
       if (String(file.ownerId) !== String(req.user.ownerId)) {
