@@ -32,6 +32,8 @@ import {
   SubscriptionPlanModel,
   UserModel,
 } from "../../DB/models/index.js";
+import mongoose from "mongoose";
+import { isWhatsappEnabled } from "../../config.js";
 import { getPlatformSettings } from "../settings/settings.service.js";
 
 const buildSnapshot = (plan) => ({
@@ -58,10 +60,195 @@ const buildSnapshot = (plan) => ({
   },
 });
 
-export const listPlans = async (query) => {
+const isValidPublicPlan = (plan) =>
+  Boolean(
+    plan &&
+      plan.status === "active" &&
+      plan.isPublic !== false &&
+      typeof plan.name === "string" &&
+      plan.name.trim().length > 0 &&
+      typeof plan.code === "string" &&
+      plan.code.trim().length > 0 &&
+      Number.isInteger(plan.priceMinor) &&
+      plan.priceMinor >= 0 &&
+      Number.isInteger(plan.durationDays) &&
+      plan.durationDays >= 1 &&
+      Number.isInteger(plan.maxBranches) &&
+      plan.maxBranches >= 1 &&
+      Number.isInteger(plan.maxStaff) &&
+      plan.maxStaff >= 1,
+  );
+
+/**
+ * Strictly sanitized public-facing subscription plan DTO.
+ * Never exposes internal admin fields (createdBy, subscriber counts, cash records, internal metadata).
+ */
+export const serializePublicPlan = (
+  plan,
+  { whatsappEnabled = isWhatsappEnabled() } = {},
+) => {
+  const durationDays = plan.durationDays;
+  const annualPriceMinor =
+    Number.isInteger(plan.annualPriceMinor) && plan.annualPriceMinor > 0
+      ? plan.annualPriceMinor
+      : null;
+  const annualDurationDays =
+    Number.isInteger(plan.annualDurationDays) && plan.annualDurationDays >= 1
+      ? plan.annualDurationDays
+      : 365;
+
+  let annualSavingsMinor = null;
+  let annualSavingsPercent = null;
+  if (annualPriceMinor !== null && plan.priceMinor > 0 && durationDays > 0) {
+    const equivalentAnnualMinor = Math.round(
+      (plan.priceMinor / durationDays) * annualDurationDays,
+    );
+    if (equivalentAnnualMinor > annualPriceMinor) {
+      annualSavingsMinor = equivalentAnnualMinor - annualPriceMinor;
+      annualSavingsPercent = Math.round(
+        (annualSavingsMinor / equivalentAnnualMinor) * 100,
+      );
+    }
+  }
+
+  return {
+    _id: String(plan._id),
+    code: plan.code,
+    name: plan.name,
+    nameAr: plan.nameAr || null,
+    description: plan.description || null,
+    descriptionAr: plan.descriptionAr || null,
+    targetCustomer: plan.targetCustomer || null,
+    targetCustomerAr: plan.targetCustomerAr || null,
+    priceMinor: plan.priceMinor,
+    annualPriceMinor,
+    annualDurationDays: annualPriceMinor !== null ? annualDurationDays : null,
+    annualSavingsMinor,
+    annualSavingsPercent,
+    setupFeeMinor:
+      Number.isInteger(plan.setupFeeMinor) && plan.setupFeeMinor > 0
+        ? plan.setupFeeMinor
+        : 0,
+    currency: plan.currency || "EGP",
+    durationDays,
+    maxBranches: plan.maxBranches,
+    maxStaff: plan.maxStaff,
+    monthlyOcrQuota: Number.isInteger(plan.monthlyOcrQuota)
+      ? plan.monthlyOcrQuota
+      : 0,
+    monthlyPrescriptionAiQuota: Number.isInteger(
+      plan.monthlyPrescriptionAiQuota,
+    )
+      ? plan.monthlyPrescriptionAiQuota
+      : 150,
+    ...(whatsappEnabled
+      ? {
+          monthlyWhatsappQuota: Number.isInteger(plan.monthlyWhatsappQuota)
+            ? plan.monthlyWhatsappQuota
+            : 0,
+        }
+      : {}),
+    features: {
+      ocr: plan.features?.ocr !== false,
+      ...(whatsappEnabled
+        ? { whatsapp: plan.features?.whatsapp !== false }
+        : {}),
+      multiBranchAnalytics: plan.features?.multiBranchAnalytics !== false,
+      inventoryForecasting: plan.features?.inventoryForecasting !== false,
+      aiPrescriptionScanner: plan.features?.aiPrescriptionScanner === true,
+      medicineProfitabilityAnalytics:
+        plan.features?.medicineProfitabilityAnalytics === true,
+      aiPharmacyAssistant: plan.features?.aiPharmacyAssistant === true,
+    },
+    displayOrder: Number.isInteger(plan.displayOrder) ? plan.displayOrder : 0,
+    isRecommended: plan.isRecommended === true,
+    supportLevel: plan.supportLevel || "standard",
+    highlights: Array.isArray(plan.highlights)
+      ? plan.highlights.filter(Boolean)
+      : [],
+    highlightsAr: Array.isArray(plan.highlightsAr)
+      ? plan.highlightsAr.filter(Boolean)
+      : [],
+    limitations: Array.isArray(plan.limitations)
+      ? plan.limitations.filter(Boolean)
+      : [],
+    limitationsAr: Array.isArray(plan.limitationsAr)
+      ? plan.limitationsAr.filter(Boolean)
+      : [],
+  };
+};
+
+const buildPublicPolicyMeta = async () => {
+  const platformSettings = await getPlatformSettings().catch(() => null);
+  return {
+    subscriptionGraceDays: platformSettings?.subscriptionGraceDays ?? 7,
+    currency: platformSettings?.currency || "EGP",
+    paymentMode: "manual_cash_activation",
+    quotaResetPolicy: "calendar_month_no_rollover",
+    expiredAccountPolicy: "read_only_after_grace",
+    whatsappFeatureEnabled: isWhatsappEnabled(),
+  };
+};
+
+export const listPublicPlans = async () => {
+  const [rawPlans, policy] = await Promise.all([
+    SubscriptionPlanModel.find({
+      status: "active",
+      isPublic: { $ne: false },
+    })
+      .sort({ displayOrder: 1, priceMinor: 1, createdAt: 1 })
+      .lean(),
+    buildPublicPolicyMeta(),
+  ]);
+
+  const plans = rawPlans
+    .filter(isValidPublicPlan)
+    .map((p) =>
+      serializePublicPlan(p, {
+        whatsappEnabled: policy.whatsappFeatureEnabled,
+      }),
+    );
+
+  return { plans, policy };
+};
+
+export const getPublicPlanByCode = async (codeOrId) => {
+  const raw = String(codeOrId ?? "").trim();
+  if (!raw) {
+    throw NotFoundException({ message: "Subscription plan not found" });
+  }
+  const conditions = [{ code: raw.toUpperCase() }];
+  if (mongoose.Types.ObjectId.isValid(raw)) {
+    conditions.push({ _id: raw });
+  }
+
+  const [plan, policy] = await Promise.all([
+    SubscriptionPlanModel.findOne({
+      $or: conditions,
+      status: "active",
+      isPublic: { $ne: false },
+    }).lean(),
+    buildPublicPolicyMeta(),
+  ]);
+
+  if (!isValidPublicPlan(plan)) {
+    throw NotFoundException({ message: "Subscription plan not found" });
+  }
+
+  return {
+    plan: serializePublicPlan(plan, {
+      whatsappEnabled: policy.whatsappFeatureEnabled,
+    }),
+    policy,
+  };
+};
+
+export const listPlans = async (query = {}) => {
   const filter = {};
   if (query.status) filter.status = query.status;
-  return SubscriptionPlanModel.find(filter).sort({ priceMinor: 1 }).lean();
+  return SubscriptionPlanModel.find(filter)
+    .sort({ displayOrder: 1, priceMinor: 1, createdAt: 1 })
+    .lean();
 };
 
 export const createPlan = async (input, actor, ip) => {

@@ -21,8 +21,10 @@ import {
   assignSubscriptionWithCash,
   createPlan,
   getMySubscription,
+  getPublicPlanByCode,
   listCashCollections,
   listPlans,
+  listPublicPlans,
   listSubscriptions,
   renewSubscription,
   setSubscriptionStatus,
@@ -31,6 +33,16 @@ import {
 } from "./subscription.service.js";
 
 const router = Router();
+
+// Public pricing catalog endpoints (unauthenticated, strictly sanitized DTOs, active + isPublic plans only)
+router.get("/public/plans", async (_req, res) =>
+  successResponse({ res, data: await listPublicPlans() }),
+);
+
+router.get("/public/plans/:code", async (req, res) =>
+  successResponse({ res, data: await getPublicPlanByCode(req.params.code) }),
+);
+
 router.use(authentication());
 
 router.get(

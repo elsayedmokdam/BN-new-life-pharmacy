@@ -23,6 +23,11 @@ const subscriptionPlanSchema = new mongoose.Schema(
       trim: true,
       maxlength: 100,
     },
+    nameAr: {
+      type: String,
+      trim: true,
+      maxlength: 100,
+    },
     code: {
       type: String,
       required: true,
@@ -32,9 +37,33 @@ const subscriptionPlanSchema = new mongoose.Schema(
       maxlength: 40,
     },
     description: { type: String, trim: true, maxlength: 500 },
+    descriptionAr: { type: String, trim: true, maxlength: 500 },
+    targetCustomer: { type: String, trim: true, maxlength: 200 },
+    targetCustomerAr: { type: String, trim: true, maxlength: 200 },
     priceMinor: {
       type: Number,
       required: true,
+      min: 0,
+      validate: Number.isInteger,
+    },
+    annualPriceMinor: {
+      type: Number,
+      min: 0,
+      default: null,
+      validate: {
+        validator: (v) => v === null || v === undefined || Number.isInteger(v),
+        message: "annualPriceMinor must be an integer",
+      },
+    },
+    annualDurationDays: {
+      type: Number,
+      default: 365,
+      min: 1,
+      validate: Number.isInteger,
+    },
+    setupFeeMinor: {
+      type: Number,
+      default: 0,
       min: 0,
       validate: Number.isInteger,
     },
@@ -76,6 +105,40 @@ const subscriptionPlanSchema = new mongoose.Schema(
       validate: Number.isInteger,
     },
     features: { type: featuresSchema, default: () => ({}) },
+    isPublic: {
+      type: Boolean,
+      default: true,
+    },
+    displayOrder: {
+      type: Number,
+      default: 0,
+      validate: Number.isInteger,
+    },
+    isRecommended: {
+      type: Boolean,
+      default: false,
+    },
+    supportLevel: {
+      type: String,
+      enum: ["standard", "priority", "dedicated"],
+      default: "standard",
+    },
+    highlights: {
+      type: [{ type: String, trim: true, maxlength: 160 }],
+      default: [],
+    },
+    highlightsAr: {
+      type: [{ type: String, trim: true, maxlength: 160 }],
+      default: [],
+    },
+    limitations: {
+      type: [{ type: String, trim: true, maxlength: 200 }],
+      default: [],
+    },
+    limitationsAr: {
+      type: [{ type: String, trim: true, maxlength: 200 }],
+      default: [],
+    },
     status: {
       type: String,
       enum: Object.values(SubscriptionPlanStatusEnum),
@@ -93,6 +156,12 @@ const subscriptionPlanSchema = new mongoose.Schema(
 );
 
 subscriptionPlanSchema.index({ status: 1 });
+subscriptionPlanSchema.index({
+  status: 1,
+  isPublic: 1,
+  displayOrder: 1,
+  priceMinor: 1,
+});
 
 export const SubscriptionPlanModel =
   mongoose.models.subscription_plans ||
