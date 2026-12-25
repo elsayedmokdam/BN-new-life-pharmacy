@@ -244,6 +244,7 @@ export const searchBarcodesByPrefix = async (
 
   const primaryClause = buildBarcodeMatchClause("barcode", q);
   const altClause = buildBarcodeMatchClause("barcode", q);
+  const catalogNormalizedClause = buildBarcodeMatchClause("normalizedBarcode", q);
   const catalogBarcodesClause = buildBarcodeMatchClause("barcodes", q);
   const fetchCap = Math.min(40, cleanLimit * 3);
 
@@ -272,10 +273,10 @@ export const searchBarcodesByPrefix = async (
       : [],
     includeCatalog && primaryClause
       ? MedicineCatalogModel.find({
-          $or: [primaryClause, ...(catalogBarcodesClause ? [catalogBarcodesClause] : [])],
+          $or: [primaryClause, ...(catalogNormalizedClause ? [catalogNormalizedClause] : []), ...(catalogBarcodesClause ? [catalogBarcodesClause] : [])],
         })
           .select(
-            "sourceId nameEn nameAr activeIngredient manufacturer dosageForm strength unitsPerPackage isStripBased stripsPerPack packagingType referencePriceMinor barcode barcodes hasDuplicateBarcode name arabic active company price oldprice units description uses",
+            "sourceId nameEn nameAr activeIngredient manufacturer dosageForm strength unitsPerPackage isStripBased stripsPerPack packagingType referencePriceMinor barcode normalizedBarcode rawBarcode barcodes hasDuplicateBarcode name arabic active company price oldprice units description uses",
           )
           .limit(fetchCap)
           .lean()
@@ -395,7 +396,7 @@ export const searchBarcodesByPrefix = async (
   const catalogItems = catalogDocs.map((raw) => {
     const c = normalizeCatalogReadRecord(raw);
     // Choose the best matching barcode from primary `barcode` or `barcodes[]`
-    const allCodes = [c.barcode, ...(c.barcodes ?? [])].filter(Boolean);
+    const allCodes = [c.barcode, c.normalizedBarcode, ...(c.barcodes ?? [])].filter(Boolean);
     const bestCode =
       allCodes.find((b) => info.exactCandidates.includes(b)) ||
       allCodes.find((b) => info.prefixRegexes.some((rx) => rx.test(b))) ||

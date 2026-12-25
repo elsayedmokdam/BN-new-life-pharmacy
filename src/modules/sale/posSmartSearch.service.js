@@ -7,6 +7,7 @@ import {
 import {
   buildMultiFieldTextClause,
   buildMultilingualRegex,
+  escapeRegex,
   normalizeSearchTerm,
   toObjectId,
 } from "../../common/utils/index.js";
@@ -18,11 +19,18 @@ import {
   StockBatchModel,
 } from "../../DB/models/index.js";
 import { assertBranchAccess } from "../../middleware/authorization.middleware.js";
-import { normalizeCatalogReadRecord } from "../catalog/catalog.parser.js";
+import {
+  normalizeCatalogReadRecord,
+  normalizeReferenceText,
+} from "../catalog/catalog.parser.js";
 import {
   evaluateNearExpiry,
   startOfTodayUtc,
 } from "../accounting/fefo.service.js";
+import {
+  buildBarcodeMatchClause,
+  buildBarcodePrefixCandidates,
+} from "../medicine/barcodeSearch.service.js";
 import { lookupMedicines } from "../medicine/medicine.service.js";
 import { decomposeStockUnits } from "../medicine/packaging.util.js";
 import { getTenantSettings } from "../settings/settings.service.js";
@@ -174,34 +182,189 @@ export const scoreClinicalSimilarity = (reference, candidate) => {
   };
 };
 
+export const clearReferenceCatalogSearchCache = () => {
+  catalogQueryCache.clear();
+};
+
+const CATALOG_SEARCH_SELECT =
+  "nameEn nameAr scientificName activeIngredient strength dosageForm manufacturer referencePriceMinor barcode normalizedBarcode rawBarcode barcodes isStripBased stripsPerPack packagingType category name arabic active company price units description";
+
+const CATALOG_NAME_FIELDS = [
+  "nameEn",
+  "nameAr",
+  "normalizedName",
+  "name",
+  "arabic",
+];
+
+const CATALOG_GENERAL_FIELDS = [
+  ...CATALOG_NAME_FIELDS,
+  "activeIngredient",
+  "scientificName",
+  "strength",
+  "dosageForm",
+  "manufacturer",
+  "active",
+  "company",
+];
+
+const ARABIC_CHAR_RE = /[\u0600-\u06FF]/;
+
+/**
+ * Builds a fallback regex clause matching legacy UTF-8-as-Latin-1 mojibake Arabic
+ * records in `medicine_catalog` (e.g. raw mongoimport datasets) without altering
+ * standard UTF-8 matching.
+ */
+const buildArabicMojibakeClause = (rawQuery) => {
+  if (!ARABIC_CHAR_RE.test(rawQuery)) return null;
+  const tokens = normalizeSearchTerm(rawQuery, 120)
+    .split(" ")
+    .filter((tok) => tok && ARABIC_CHAR_RE.test(tok))
+    .slice(0, 5);
+  if (!tokens.length) return null;
+
+  const tokenClauses = tokens.map((tok) => {
+    const mojibake = Buffer.from(tok, "utf8").toString("latin1");
+    const rx = new RegExp(escapeRegex(mojibake), "i");
+    return { $or: [{ nameAr: rx }, { arabic: rx }] };
+  });
+
+  return tokenClauses.length === 1 ? tokenClauses[0] : { $and: tokenClauses };
+};
+
+const scoreReferenceCatalogMatch = (row, cleanQ, barcodeInfo) => {
+  const allBarcodes = [
+    row.barcode,
+    row.normalizedBarcode,
+    ...(Array.isArray(row.barcodes) ? row.barcodes : []),
+  ]
+    .filter(Boolean)
+    .map((b) => String(b).toLowerCase());
+
+  if (barcodeInfo && allBarcodes.length) {
+    const exactSet = new Set(
+      (barcodeInfo.exactCandidates ?? []).map((c) => String(c).toLowerCase()),
+    );
+    if (allBarcodes.some((b) => exactSet.has(b))) return 100;
+    if (
+      (barcodeInfo.prefixRegexes ?? []).some((rx) =>
+        allBarcodes.some((b) => rx.test(b)),
+      )
+    ) {
+      return 90;
+    }
+  }
+
+  const normQuery = normalizeClinicalToken(cleanQ);
+  const normEn = normalizeClinicalToken(row.nameEn);
+  const normAr = normalizeClinicalToken(row.nameAr);
+
+  if (normQuery) {
+    if (normEn === normQuery || normAr === normQuery) return 85;
+    if (
+      (normEn && normEn.startsWith(normQuery)) ||
+      (normAr && normAr.startsWith(normQuery))
+    ) {
+      return 75;
+    }
+    const tokens = normQuery.split(" ").filter(Boolean);
+    if (
+      tokens.length > 0 &&
+      (tokens.every((t) => normEn.includes(t)) ||
+        tokens.every((t) => normAr.includes(t)))
+    ) {
+      return 60;
+    }
+  }
+
+  return 40;
+};
+
 const queryReferenceCatalog = async (q, limit = 12) => {
-  const normalizedKey = `${normalizeClinicalToken(q)}::${limit}`;
+  const cleanQ = String(q ?? "").trim();
+  if (!cleanQ) return [];
+
+  const fetchCap = Math.min(40, Math.max(limit * 2, 24));
+  const normalizedKey = `${normalizeClinicalToken(cleanQ)}::${cleanQ.toLowerCase()}::${fetchCap}`;
   const cached = getCachedCatalogMatches(normalizedKey);
   if (cached) return cached;
 
-  const clause = buildMultiFieldTextClause(q, [
-    "nameEn",
-    "nameAr",
-    "normalizedName",
-    "activeIngredient",
-    "strength",
-    "dosageForm",
-    "manufacturer",
-    "name",
-    "arabic",
-    "active",
-    "company",
+  const hasDigits = /\d/.test(cleanQ);
+  const barcodeInfo = hasDigits ? buildBarcodePrefixCandidates(cleanQ) : null;
+  const bcClauses = hasDigits
+    ? [
+        buildBarcodeMatchClause("barcode", cleanQ),
+        buildBarcodeMatchClause("normalizedBarcode", cleanQ),
+        buildBarcodeMatchClause("barcodes", cleanQ),
+      ].filter(Boolean)
+    : [];
+
+  const normRef = normalizeReferenceText(cleanQ);
+  const nameTextClause = buildMultiFieldTextClause(cleanQ, CATALOG_NAME_FIELDS);
+  const mojibakeClause = buildArabicMojibakeClause(cleanQ);
+
+  const nameOr = [];
+  if (normRef) {
+    nameOr.push({ normalizedName: new RegExp(`^${escapeRegex(normRef)}`, "i") });
+    nameOr.push({ normalizedName: new RegExp(escapeRegex(normRef), "i") });
+  }
+  if (nameTextClause) nameOr.push(nameTextClause);
+  if (mojibakeClause) nameOr.push(mojibakeClause);
+  const nameFilter =
+    nameOr.length === 1 ? nameOr[0] : nameOr.length > 1 ? { $or: nameOr } : null;
+
+  const generalTextFilter = buildMultiFieldTextClause(
+    cleanQ,
+    CATALOG_GENERAL_FIELDS,
+  );
+
+  if (!bcClauses.length && !nameFilter && !generalTextFilter) return [];
+
+  const [barcodeRawRows, nameRawRows, generalRawRows] = await Promise.all([
+    bcClauses.length
+      ? MedicineCatalogModel.find(
+          bcClauses.length === 1 ? bcClauses[0] : { $or: bcClauses },
+        )
+          .select(CATALOG_SEARCH_SELECT)
+          .limit(fetchCap)
+          .lean()
+      : [],
+    nameFilter
+      ? MedicineCatalogModel.find(nameFilter)
+          .select(CATALOG_SEARCH_SELECT)
+          .limit(fetchCap)
+          .lean()
+      : [],
+    generalTextFilter
+      ? MedicineCatalogModel.find(generalTextFilter)
+          .select(CATALOG_SEARCH_SELECT)
+          .limit(fetchCap)
+          .lean()
+      : [],
   ]);
-  if (!clause) return [];
 
-  const rawRows = await MedicineCatalogModel.find(clause)
-    .select(
-      "nameEn nameAr activeIngredient strength dosageForm manufacturer referencePriceMinor barcode isStripBased stripsPerPack packagingType category name arabic active company price units description",
-    )
-    .limit(limit)
-    .lean();
-  const rows = rawRows.map(normalizeCatalogReadRecord);
+  const seenIds = new Set();
+  const normalizedRows = [];
+  for (const raw of [...barcodeRawRows, ...nameRawRows, ...generalRawRows]) {
+    const id = String(raw._id);
+    if (seenIds.has(id)) continue;
+    seenIds.add(id);
+    normalizedRows.push(normalizeCatalogReadRecord(raw));
+  }
 
+  normalizedRows.sort((a, b) => {
+    const scoreDiff =
+      scoreReferenceCatalogMatch(b, cleanQ, barcodeInfo) -
+      scoreReferenceCatalogMatch(a, cleanQ, barcodeInfo);
+    if (scoreDiff !== 0) return scoreDiff;
+    const lenDiff =
+      String(a.nameEn || a.nameAr || "").length -
+      String(b.nameEn || b.nameAr || "").length;
+    if (lenDiff !== 0) return lenDiff;
+    return String(a.nameEn || "").localeCompare(String(b.nameEn || ""));
+  });
+
+  const rows = normalizedRows.slice(0, fetchCap);
   setCachedCatalogMatches(normalizedKey, rows);
   return rows;
 };
@@ -260,39 +423,34 @@ export const smartPosMedicineSearch = async (query, user) => {
     }
   }
 
-  const shouldSearchCatalog = includeSimilar || exactInBranch.length < 3;
-  if (!shouldSearchCatalog) {
-    return {
-      query: q,
-      exactInBranch,
-      outOfStockInBranch,
-      similarInBranch: [],
-      availableInOtherBranches: [],
-      referenceOnly: [],
-      catalogSearched: false,
-    };
-  }
-
-  // Step 2: Search Egyptian Reference Medicine Catalog (read-only lookup)
+  // Step 2: Always search shared Egyptian Reference Medicine Catalog (read-only lookup)
+  // so reference-catalog medicines appear even when absent from pharmacy catalog/stock
+  // or when the branch already has 3+ in-stock matches.
   const catalogRows = await queryReferenceCatalog(q, Math.max(limit, 12));
 
-  // Collect reference anchors (top catalog rows + any matched direct medicine with activeIngredient)
-  const anchors = [
-    ...catalogRows.slice(0, 6),
-    ...directMatches.filter((m) => m.activeIngredient).slice(0, 3),
-  ];
+  const shouldSearchSimilar = includeSimilar || exactInBranch.length < 3;
 
-  const ingredientTerms = [
-    ...new Set(
-      anchors.flatMap((a) => parseActiveIngredients(a.activeIngredient)),
-    ),
-  ].slice(0, 8);
+  // Collect reference anchors (top catalog rows + any matched direct medicine with activeIngredient)
+  const anchors = shouldSearchSimilar
+    ? [
+        ...catalogRows.slice(0, 6),
+        ...directMatches.filter((m) => m.activeIngredient).slice(0, 3),
+      ]
+    : [];
+
+  const ingredientTerms = shouldSearchSimilar
+    ? [
+        ...new Set(
+          anchors.flatMap((a) => parseActiveIngredients(a.activeIngredient)),
+        ),
+      ].slice(0, 8)
+    : [];
 
   const similarInBranch = [];
   const availableInOtherBranches = [];
 
   // Step 3: Match active ingredients against current pharmacy's inventory
-  if (ingredientTerms.length > 0) {
+  if (shouldSearchSimilar && ingredientTerms.length > 0) {
     const ingredientRegexes = ingredientTerms
       .map((term) => buildMultilingualRegex(term, 80))
       .filter(Boolean);
@@ -426,7 +584,7 @@ export const smartPosMedicineSearch = async (query, user) => {
     user.role === RoleEnum.OWNER ||
     user.permissions?.canSearchCrossBranch !== false;
 
-  if (canViewCrossBranch) {
+  if (shouldSearchSimilar && canViewCrossBranch) {
     const otherBranches = await PharmacyModel.find({
       ownerId: user.ownerId,
       status: BranchStatusEnum.ACTIVE,
@@ -484,19 +642,29 @@ export const smartPosMedicineSearch = async (query, user) => {
     }
   }
 
-  // Step 4: Separate Egyptian Reference Catalog items not currently in-stock in this branch
-  const inStockBrandNames = new Set(
-    exactInBranch.map((m) => normalizeClinicalToken(m.brandName)),
+  // Step 4: Separate Egyptian Reference Catalog items not already in the pharmacy's direct results
+  // (deduplicates against BOTH exactInBranch and outOfStockInBranch by catalogRefId, English name, and Arabic name)
+  const directBrandNamesEn = new Set(
+    directMatches
+      .map((m) => normalizeClinicalToken(m.brandName))
+      .filter(Boolean),
+  );
+  const directBrandNamesAr = new Set(
+    directMatches
+      .map((m) => normalizeClinicalToken(m.brandNameAr))
+      .filter(Boolean),
   );
   const referenceOnly = catalogRows
     .filter((c) => {
       if (directCatalogRefIds.has(String(c._id))) {
-        const inExact = exactInBranch.some(
-          (m) => String(m.catalogRefId) === String(c._id),
-        );
-        if (inExact) return false;
+        return false;
       }
-      if (inStockBrandNames.has(normalizeClinicalToken(c.nameEn))) {
+      const refNormNameEn = normalizeClinicalToken(c.nameEn);
+      if (refNormNameEn && directBrandNamesEn.has(refNormNameEn)) {
+        return false;
+      }
+      const refNormNameAr = normalizeClinicalToken(c.nameAr);
+      if (refNormNameAr && directBrandNamesAr.has(refNormNameAr)) {
         return false;
       }
       return true;
@@ -506,11 +674,15 @@ export const smartPosMedicineSearch = async (query, user) => {
       catalogId: String(c._id),
       nameEn: c.nameEn,
       nameAr: c.nameAr || "",
-      activeIngredient: c.activeIngredient || "",
+      activeIngredient: c.activeIngredient || c.scientificName || "",
       strength: c.strength || "",
       dosageForm: c.dosageForm || "",
       manufacturer: c.manufacturer || "",
-      barcode: c.barcode || "",
+      barcode:
+        c.barcode ||
+        c.normalizedBarcode ||
+        (Array.isArray(c.barcodes) ? c.barcodes[0] : "") ||
+        "",
       referencePriceMinor: c.referencePriceMinor ?? 0,
       isStripBased: Boolean(c.isStripBased),
       stripsPerPack: c.stripsPerPack ?? 1,
