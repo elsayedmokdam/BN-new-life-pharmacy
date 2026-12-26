@@ -178,13 +178,13 @@ export const searchReferenceCatalog = async (query) => {
   }
 
   const [rows, total] = await Promise.all([
-    MedicineCatalogModel.find(filter)
+    MedicineCatalogModel.find(filter).setOptions({ strictQuery: false })
       .select("-rawRecord")
       .sort(p.sort)
       .skip(p.skip)
       .limit(p.limit)
       .lean(),
-    MedicineCatalogModel.countDocuments(filter),
+    MedicineCatalogModel.countDocuments(filter).setOptions({ strictQuery: false }),
   ]);
 
   const normalizedRows = rows.map(normalizeCatalogReadRecord);
@@ -348,7 +348,7 @@ export const matchReferenceCatalogForOcr = async ({
     orClauses.push({ activeIngredient: rx }, { active: rx });
   }
 
-  const rawRows = await MedicineCatalogModel.find({ $or: orClauses })
+  const rawRows = await MedicineCatalogModel.find({ $or: orClauses }).setOptions({ strictQuery: false })
     .select("-rawRecord")
     .limit(20)
     .lean();

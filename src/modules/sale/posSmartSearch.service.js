@@ -210,10 +210,40 @@ const CATALOG_GENERAL_FIELDS = [
 
 const ARABIC_CHAR_RE = /[\u0600-\u06FF]/;
 
+const ARABIC_MOJIBAKE_VARIANTS = new Map([
+  ["ا", ["ا", "أ", "إ", "آ", "ٱ"]],
+  ["أ", ["ا", "أ", "إ", "آ", "ٱ"]],
+  ["إ", ["ا", "أ", "إ", "آ", "ٱ"]],
+  ["آ", ["ا", "أ", "إ", "آ", "ٱ"]],
+  ["ٱ", ["ا", "أ", "إ", "آ", "ٱ"]],
+  ["ة", ["ة", "ه"]],
+  ["ه", ["ة", "ه"]],
+  ["ى", ["ى", "ي"]],
+  ["ي", ["ى", "ي"]],
+  ["ؤ", ["ؤ", "و"]],
+  ["و", ["ؤ", "و"]],
+  ["ئ", ["ئ", "ى", "ي"]],
+]);
+
+const toLatin1Mojibake = (str) => Buffer.from(str, "utf8").toString("latin1");
+
+const buildMojibakeRegex = (token) => {
+  let pattern = "";
+  for (const ch of token) {
+    const variants = ARABIC_MOJIBAKE_VARIANTS.get(ch);
+    if (variants) {
+      pattern += `(?:${variants.map((v) => escapeRegex(toLatin1Mojibake(v))).join("|")})`;
+    } else {
+      pattern += escapeRegex(toLatin1Mojibake(ch));
+    }
+  }
+  return new RegExp(pattern, "i");
+};
+
 /**
  * Builds a fallback regex clause matching legacy UTF-8-as-Latin-1 mojibake Arabic
- * records in `medicine_catalog` (e.g. raw mongoimport datasets) without altering
- * standard UTF-8 matching.
+ * records in `medicine_catalog` (e.g. raw mongoimport datasets) with full Arabic
+ * character normalization (أ/إ/آ/ا, ة/ه, ى/ي, ؤ/و, ئ/ى/ي).
  */
 const buildArabicMojibakeClause = (rawQuery) => {
   if (!ARABIC_CHAR_RE.test(rawQuery)) return null;
@@ -224,8 +254,7 @@ const buildArabicMojibakeClause = (rawQuery) => {
   if (!tokens.length) return null;
 
   const tokenClauses = tokens.map((tok) => {
-    const mojibake = Buffer.from(tok, "utf8").toString("latin1");
-    const rx = new RegExp(escapeRegex(mojibake), "i");
+    const rx = buildMojibakeRegex(tok);
     return { $or: [{ nameAr: rx }, { arabic: rx }] };
   });
 
@@ -284,7 +313,7 @@ const queryReferenceCatalog = async (q, limit = 12) => {
   const cleanQ = String(q ?? "").trim();
   if (!cleanQ) return [];
 
-  const fetchCap = Math.min(40, Math.max(limit * 2, 24));
+  const fetchCap = Math.min(60, Math.max(limit * 3, 36));
   const normalizedKey = `${normalizeClinicalToken(cleanQ)}::${cleanQ.toLowerCase()}::${fetchCap}`;
   const cached = getCachedCatalogMatches(normalizedKey);
   if (cached) return cached;
@@ -320,23 +349,29 @@ const queryReferenceCatalog = async (q, limit = 12) => {
 
   if (!bcClauses.length && !nameFilter && !generalTextFilter) return [];
 
+  // Use `strictQuery: false` strictly on these read-only reference catalog queries so
+  // legacy raw `eg_drugs.json` production fields (`name`, `arabic`, `active`, `company`)
+  // are NOT stripped by Mongoose before reaching MongoDB.
   const [barcodeRawRows, nameRawRows, generalRawRows] = await Promise.all([
     bcClauses.length
       ? MedicineCatalogModel.find(
           bcClauses.length === 1 ? bcClauses[0] : { $or: bcClauses },
         )
+          .setOptions({ strictQuery: false })
           .select(CATALOG_SEARCH_SELECT)
           .limit(fetchCap)
           .lean()
       : [],
     nameFilter
       ? MedicineCatalogModel.find(nameFilter)
+          .setOptions({ strictQuery: false })
           .select(CATALOG_SEARCH_SELECT)
           .limit(fetchCap)
           .lean()
       : [],
     generalTextFilter
       ? MedicineCatalogModel.find(generalTextFilter)
+          .setOptions({ strictQuery: false })
           .select(CATALOG_SEARCH_SELECT)
           .limit(fetchCap)
           .lean()
@@ -398,8 +433,9 @@ export const smartPosMedicineSearch = async (query, user) => {
   await assertBranchAccess(user, branchId, { requireActive: true });
 
   // Step 1: Fast direct search against current branch inventory using existing lookupMedicines
+  // Fetch wider cap so multi-branch out-of-stock medicines never crowd out current-branch stock.
   const directMatches = await lookupMedicines(
-    { q, branchId, limit },
+    { q, branchId, limit: Math.min(30, Math.max(limit * 2, 24)) },
     user,
   );
 
@@ -579,12 +615,12 @@ export const smartPosMedicineSearch = async (query, user) => {
     }
   }
 
-  // Step 3b: Other branches of the SAME tenant (ONLY when authorized!)
+  // Step 3b: Other branches of the SAME tenant (ONLY for medicines unavailable in current branch!)
   const canViewCrossBranch =
     user.role === RoleEnum.OWNER ||
     user.permissions?.canSearchCrossBranch !== false;
 
-  if (shouldSearchSimilar && canViewCrossBranch) {
+  if (canViewCrossBranch && outOfStockInBranch.length > 0) {
     const otherBranches = await PharmacyModel.find({
       ownerId: user.ownerId,
       status: BranchStatusEnum.ACTIVE,
@@ -594,10 +630,14 @@ export const smartPosMedicineSearch = async (query, user) => {
       .lean();
 
     if (otherBranches.length > 0) {
-      const targetMedIds = [
-        ...outOfStockInBranch.map((m) => m._id),
-        ...similarInBranch.map((m) => m._id),
-      ].slice(0, 20);
+      const availableInCurrentIds = new Set([
+        ...exactInBranch.map((m) => String(m._id)),
+        ...similarInBranch.map((m) => String(m._id)),
+      ]);
+      const targetMedIds = outOfStockInBranch
+        .map((m) => m._id)
+        .filter((id) => !availableInCurrentIds.has(String(id)))
+        .slice(0, 20);
 
       if (targetMedIds.length > 0) {
         const otherBranchMap = new Map(

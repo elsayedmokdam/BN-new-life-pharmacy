@@ -73,16 +73,25 @@ const matchesFilter = (doc, filter = {}) => {
   return true;
 };
 
-const makeChain = (rows) => {
+const makeChain = (rows, { onResolve } = {}) => {
   let cap = rows.length;
+  let populateField = null;
+  const resolveRows = () => {
+    const sliced = rows.slice(0, cap);
+    return onResolve ? onResolve(sliced, { populateField }) : sliced;
+  };
   const q = {
     session() {
+      return q;
+    },
+    setOptions() {
       return q;
     },
     select() {
       return q;
     },
-    populate() {
+    populate(field) {
+      populateField = field;
       return q;
     },
     sort() {
@@ -93,10 +102,50 @@ const makeChain = (rows) => {
       return q;
     },
     lean() {
-      return Promise.resolve(rows.slice(0, cap));
+      return Promise.resolve(resolveRows());
     },
     then(onFulfilled, onRejected) {
-      return Promise.resolve(rows.slice(0, cap)).then(onFulfilled, onRejected);
+      return Promise.resolve(resolveRows()).then(onFulfilled, onRejected);
+    },
+  };
+  return q;
+};
+
+/**
+ * Mirrors REAL Mongoose `Query.prototype.cast(MedicineCatalogModel)` behavior
+ * including `strictQuery: true` vs `.setOptions({ strictQuery: false })` so
+ * legacy production `eg_drugs.json` field filtering is tested authentically.
+ */
+const makeMongooseCatalogFindChain = (origFind, filter, catalog) => {
+  const realQuery = origFind.call(MedicineCatalogModel, filter);
+  let cap = catalog.length;
+  const run = () => {
+    realQuery.cast(MedicineCatalogModel);
+    const castFilter = realQuery.getFilter();
+    return catalog.filter((c) => matchesFilter(c, castFilter)).slice(0, cap);
+  };
+  const q = {
+    setOptions(opts) {
+      realQuery.setOptions(opts);
+      return q;
+    },
+    select(sel) {
+      realQuery.select(sel);
+      return q;
+    },
+    sort(s) {
+      realQuery.sort(s);
+      return q;
+    },
+    limit(n) {
+      if (typeof n === "number") cap = n;
+      return q;
+    },
+    lean() {
+      return Promise.resolve(run());
+    },
+    then(onFulfilled, onRejected) {
+      return Promise.resolve(run()).then(onFulfilled, onRejected);
     },
   };
   return q;
@@ -119,6 +168,7 @@ afterEach(() => {
 const setupStore = ({
   ownerId,
   branchId,
+  extraBranches = [],
   medicines = [],
   barcodes = [],
   stocks = [],
@@ -132,7 +182,9 @@ const setupStore = ({
       name: "Main Branch",
       status: BranchStatusEnum.ACTIVE,
     },
+    ...extraBranches,
   ];
+  const medById = new Map(medicines.map((m) => [String(m._id), m]));
 
   stub(PharmacyModel, "findById", (id) => {
     const matched = branches.filter((b) => String(b._id) === String(id));
@@ -180,8 +232,21 @@ const setupStore = ({
     makeChain(barcodes.filter((b) => matchesFilter(b, filter))),
   );
   stub(PharmacyStockModel, "find", (filter) =>
-    makeChain(stocks.filter((s) => matchesFilter(s, filter))),
+    makeChain(
+      stocks.filter((s) => matchesFilter(s, filter)),
+      {
+        onResolve: (list, { populateField }) =>
+          populateField === "medicineId"
+            ? list.map((s) => ({
+                ...s,
+                medicineId: medById.get(String(s.medicineId)) ?? s.medicineId,
+              }))
+            : list,
+      },
+    ),
   );
+  stub(PharmacyStockModel, "aggregate", () => Promise.resolve([]));
+  stub(StockBatchModel, "aggregate", () => Promise.resolve([]));
   stub(StockBatchModel, "find", (filter) =>
     makeChain(batches.filter((b) => matchesFilter(b, filter))),
   );
@@ -204,8 +269,9 @@ const setupStore = ({
     };
     return q;
   });
+  const origCatalogFind = MedicineCatalogModel.find;
   stub(MedicineCatalogModel, "find", (filter) =>
-    makeChain(catalog.filter((c) => matchesFilter(c, filter))),
+    makeMongooseCatalogFindChain(origCatalogFind, filter, catalog),
   );
 
   // Guard: search MUST NEVER mutate tenant medicines or inventory
@@ -651,6 +717,197 @@ describe("Sales Invoice POS Search — Shared Reference Medicine Catalog Inclusi
     assert.equal(res.results[0].medicineId, null);
     assert.equal(res.results[0].brandName, "Cataflam 50mg Tablets");
     assert.equal(res.results[0].matchedBarcode, "6221112223334");
+    assert.equal(store.wasMutated(), false);
+  });
+
+  it("multi-branch pharmacy: preserves Current Branch, Other Branch (unavailable in current), and raw-production Reference Catalog categories without duplicates or suppression", async () => {
+    const branch2Id = oid();
+    const branch3Id = oid();
+    const ownerUser = {
+      _id: ownerId,
+      ownerId,
+      role: RoleEnum.OWNER,
+      permissions: {},
+    };
+
+    // 3 stocked medicines in current branch
+    const stockedMeds = [1, 2, 3].map((idx) => ({
+      _id: oid(),
+      scope: "tenant",
+      ownerId,
+      status: MedicineStatusEnum.ACTIVE,
+      brandName: `Augmentin Stocked ${idx}`,
+      brandNameAr: `أوجمنتين متوفر ${idx}`,
+      activeIngredient: "Amoxicillin + Clavulanic Acid",
+      defaultSellingPriceMinor: 11000,
+    }));
+    // 1 registered medicine unavailable in current branch, stocked in Branch 2 & Branch 3
+    const otherBranchOnlyMed = {
+      _id: oid(),
+      scope: "tenant",
+      ownerId,
+      status: MedicineStatusEnum.ACTIVE,
+      brandName: "Augmentin 625mg Branch2",
+      brandNameAr: "أوجمنتين 625 فرع 2",
+      activeIngredient: "Amoxicillin + Clavulanic Acid",
+      defaultSellingPriceMinor: 9500,
+    };
+    // 1 clinically similar medicine ALREADY in stock in current branch AND Branch 2 (must NOT duplicate into availableInOtherBranches!)
+    const similarInBothBranchesMed = {
+      _id: oid(),
+      scope: "tenant",
+      ownerId,
+      status: MedicineStatusEnum.ACTIVE,
+      brandName: "Hibiotic 1g",
+      brandNameAr: "هايبيوتك 1 جم",
+      activeIngredient: "Amoxicillin + Clavulanic Acid",
+      defaultSellingPriceMinor: 8500,
+    };
+
+    // Raw production eg_drugs.json document — NO nameEn, NO nameAr, NO normalizedName!
+    const rawProdAugmentin = {
+      _id: oid(),
+      id: 7701,
+      name: "Augmentin 1g Suspension",
+      arabic: Buffer.from("أوجمنتين 1 جم شراب", "utf8").toString("latin1"),
+      active: "Amoxicillin + Clavulanic Acid",
+      company: "GSK",
+      price: "125",
+      units: "1",
+      barcode: "6221010777888",
+    };
+    // Duplicate of otherBranchOnlyMed in reference catalog (must be deduplicated out of referenceOnly!)
+    const rawProdRegisteredDup = {
+      _id: oid(),
+      id: 7702,
+      name: "Augmentin 625mg Branch2",
+      arabic: "أوجمنتين 625 فرع 2",
+      active: "Amoxicillin + Clavulanic Acid",
+      company: "GSK",
+      price: "95",
+      units: "1",
+      barcode: "6221010777889",
+    };
+
+    const store = setupStore({
+      ownerId,
+      branchId,
+      extraBranches: [
+        {
+          _id: branch2Id,
+          ownerId,
+          name: "Maadi Branch",
+          status: BranchStatusEnum.ACTIVE,
+        },
+        {
+          _id: branch3Id,
+          ownerId,
+          name: "Nasr City Branch",
+          status: BranchStatusEnum.ACTIVE,
+        },
+      ],
+      medicines: [...stockedMeds, otherBranchOnlyMed, similarInBothBranchesMed],
+      stocks: [
+        ...stockedMeds.map((m) => ({
+          _id: oid(),
+          ownerId,
+          branchId,
+          medicineId: m._id,
+          availableQuantity: 5,
+          sellingPriceMinor: 11000,
+        })),
+        // Similar medicine is IN STOCK in both Main Branch and Maadi Branch
+        {
+          _id: oid(),
+          ownerId,
+          branchId,
+          medicineId: similarInBothBranchesMed._id,
+          availableQuantity: 6,
+          sellingPriceMinor: 8500,
+        },
+        {
+          _id: oid(),
+          ownerId,
+          branchId: branch2Id,
+          medicineId: similarInBothBranchesMed._id,
+          availableQuantity: 9,
+          sellingPriceMinor: 8500,
+        },
+        // Out-of-stock medicine in Main Branch, available in Maadi & Nasr City
+        {
+          _id: oid(),
+          ownerId,
+          branchId: branch2Id,
+          medicineId: otherBranchOnlyMed._id,
+          availableQuantity: 12,
+          sellingPriceMinor: 9500,
+        },
+        {
+          _id: oid(),
+          ownerId,
+          branchId: branch3Id,
+          medicineId: otherBranchOnlyMed._id,
+          availableQuantity: 4,
+          sellingPriceMinor: 9500,
+        },
+      ],
+      catalog: [rawProdAugmentin, rawProdRegisteredDup],
+    });
+
+    // 1. Partial English search ("Augm") with includeSimilar=true across multi-branch pharmacy
+    const enRes = await smartPosMedicineSearch(
+      { q: "Augm", branchId, includeSimilar: true },
+      ownerUser,
+    );
+    assert.equal(enRes.exactInBranch.length, 3);
+    assert.equal(enRes.similarInBranch.length, 1);
+    assert.equal(enRes.similarInBranch[0].brandName, "Hibiotic 1g");
+    assert.equal(enRes.outOfStockInBranch.length, 1);
+    // Other branches contains ONLY medicines unavailable in current branch (NOT Hibiotic 1g which is already in current branch!)
+    assert.equal(enRes.availableInOtherBranches.length, 2);
+    assert.ok(
+      enRes.availableInOtherBranches.every(
+        (x) => x.medicineId === String(otherBranchOnlyMed._id),
+      ),
+    );
+    // Reference-only contains ONLY unregistered raw production doc (deduplicating rawProdRegisteredDup!)
+    assert.equal(enRes.referenceOnly.length, 1);
+    assert.equal(enRes.referenceOnly[0].nameEn, "Augmentin 1g Suspension");
+    assert.equal(enRes.referenceOnly[0].nameAr, "أوجمنتين 1 جم شراب");
+    assert.equal(enRes.referenceOnly[0].referencePriceMinor, 12500);
+    assert.equal(enRes.referenceOnly[0].sellable, false);
+
+    // 2. Partial Arabic search WITHOUT hamza ("اوجمن") with includeSimilar=false -> still returns all 3 categories!
+    clearReferenceCatalogSearchCache();
+    const arRes = await smartPosMedicineSearch(
+      { q: "اوجمن", branchId, includeSimilar: false },
+      ownerUser,
+    );
+    assert.equal(arRes.exactInBranch.length, 3);
+    assert.equal(arRes.availableInOtherBranches.length, 2);
+    assert.equal(arRes.referenceOnly.length, 1);
+    assert.equal(arRes.referenceOnly[0].nameEn, "Augmentin 1g Suspension");
+    assert.equal(arRes.referenceOnly[0].nameAr, "أوجمنتين 1 جم شراب");
+
+    // 3. Barcode search against raw production reference doc -> appears in referenceOnly
+    clearReferenceCatalogSearchCache();
+    const bcRes = await smartPosMedicineSearch(
+      { q: "6221010777888", branchId, includeSimilar: false },
+      ownerUser,
+    );
+    assert.equal(bcRes.referenceOnly.length, 1);
+    assert.equal(bcRes.referenceOnly[0].barcode, "6221010777888");
+
+    // 4. Staff with canSearchCrossBranch: false never sees other branches, still sees reference catalog!
+    clearReferenceCatalogSearchCache();
+    const restrictedStaffRes = await smartPosMedicineSearch(
+      { q: "Augm", branchId, includeSimilar: false },
+      staffUser,
+    );
+    assert.equal(restrictedStaffRes.availableInOtherBranches.length, 0);
+    assert.equal(restrictedStaffRes.referenceOnly.length, 1);
+    assert.equal(restrictedStaffRes.referenceOnly[0].nameEn, "Augmentin 1g Suspension");
+
     assert.equal(store.wasMutated(), false);
   });
 });
